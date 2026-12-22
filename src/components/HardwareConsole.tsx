@@ -16,6 +16,7 @@ import {
   VIEW_MODE_NAMES,
   ViewMode,
   WEATHER_META,
+  WORLD_TREE_STAGE_NAMES_ZH,
 } from '../sim/constants';
 import { SimSummary, TileInspectInfo } from '../sim/world';
 import { SixDigitTube, TwoDigitTube } from './SevenSegment';
@@ -59,7 +60,8 @@ export const HardwareConsole: React.FC<HardwareConsoleProps> = ({
     summary.celestialEvent !== CelestialEvent.NONE ||
     summary.locustActive ||
     summary.greatDroughtActive ||
-    summary.activeFires > 0;
+    summary.activeFires > 0 ||
+    summary.worldTreeWrath >= 45;
 
   const popStr = String(Math.min(999, summary.totalPop)).padStart(3, '0');
   const yearStr = String(summary.year % 1000).padStart(3, '0');
@@ -285,7 +287,7 @@ export const HardwareConsole: React.FC<HardwareConsoleProps> = ({
                     {hoverInfo.resourceType === ResourceType.TREE && hoverInfo.treeStage !== -1
                       ? `${TREE_SPECIES_NAMES[hoverInfo.treeSpecies]}·${TREE_STAGE_NAMES[hoverInfo.treeStage]}(${hoverInfo.resourceAmt})`
                       : hoverInfo.resourceType === ResourceType.WORLD_TREE
-                        ? '世界之树(圣树)'
+                        ? `世界之树·Lv.${summary.worldTreeStage} ${WORLD_TREE_STAGE_NAMES_ZH[summary.worldTreeStage] ?? ''} (生机:${summary.worldTreeVitality}${summary.worldTreeWrath >= 20 ? ` 怒:${summary.worldTreeWrath}` : ''})`
                         : `${RESOURCE_NAMES[hoverInfo.resourceType]}(${hoverInfo.resourceAmt})`}
                   </span>
                 </>
@@ -319,6 +321,8 @@ export const HardwareConsole: React.FC<HardwareConsoleProps> = ({
                     {hoverInfo.sampleNpcState === NpcState.REST ? ' (休整)' : ''}
                     {hoverInfo.sampleNpcState === NpcState.CELEBRATE ? ' (欢庆)' : ''}
                     {hoverInfo.sampleNpcState === NpcState.RAID ? ' (劫掠)' : ''}
+                    {hoverInfo.sampleNpcState === NpcState.WORSHIP ? ' (朝圣)' : ''}
+                    {hoverInfo.sampleNpcState === NpcState.EXPLOIT ? ' (盗采)' : ''}
                     {hoverInfo.npcCount > 1 ? ` (+${hoverInfo.npcCount - 1})` : ''}
                   </span>
                 </>

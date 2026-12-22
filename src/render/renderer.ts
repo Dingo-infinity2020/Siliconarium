@@ -260,14 +260,19 @@ export class PixelRenderer {
       const footY = vy * TILE_SIZE + 7;
       const rowOff = ty * GRID_W;
 
-      // 2a. Vertical tile structures, towering trees, mountains & resources on row `ty`
-      const vxMin = camX > 0 ? -1 : 0;
-      const vxMax = camX + VIEW_TILES_W < GRID_W ? VIEW_TILES_W : VIEW_TILES_W - 1;
+      // 2a. Vertical tile structures, towering trees, merged mountain massifs & resources on row `ty`
+      const vxMin = camX > 1 ? -2 : camX > 0 ? -1 : 0;
+      const vxMax =
+        camX + VIEW_TILES_W + 1 < GRID_W
+          ? VIEW_TILES_W + 1
+          : camX + VIEW_TILES_W < GRID_W
+            ? VIEW_TILES_W
+            : VIEW_TILES_W - 1;
       for (let vx = vxMin; vx <= vxMax; vx++) {
         const tx = camX + vx;
         const cell = rowOff + tx;
         const centerX = vx * TILE_SIZE + 4;
-        this.drawVerticalTileSprite(world, cell, centerX, footY, fireFrame, viewMode);
+        this.drawVerticalTileSprite(world, cell, tx, ty, centerX, footY, fireFrame, viewMode);
       }
 
       // 2b. Sailboats on row `vy`
@@ -410,6 +415,8 @@ export class PixelRenderer {
   private drawVerticalTileSprite(
     world: SimWorld,
     cell: number,
+    tx: number,
+    ty: number,
     centerX: number,
     footY: number,
     fireFrame: number,
@@ -445,6 +452,8 @@ export class PixelRenderer {
     } else if (b === BuildingType.COLOSSEUM) {
       const sp = ((world.tick >> 4) & 1) === 0 ? SPRITES_25D.colosseum0 : SPRITES_25D.colosseum1;
       this.blitSprite25D(sp, centerX, footY, own, 0, false, false);
+    } else if (b === BuildingType.SHRINE) {
+      this.blitSprite25D(SPRITES_25D.shrine, centerX, footY, own, 0, false, false);
     } else if (b === BuildingType.PALISADE) {
       this.blitSprite25D(SPRITES_25D.palisade, centerX, footY, own, 0, false, false);
     } else if (b === BuildingType.TOWER) {
@@ -454,8 +463,30 @@ export class PixelRenderer {
         this.fillRectIdx(centerX - 2, footY - 6, 4, 4, 22);
         this.fillRectIdx(centerX - 1, footY - 5, 2, 2, 14);
       } else {
-        const wtSp = ((world.tick >> 4) & 1) === 0 ? SPRITES_25D.worldTree0 : SPRITES_25D.worldTree1;
+        const pulse = ((world.tick >> 4) & 1) === 0;
+        const st = world.worldTreeStage;
+        // Sacred sanctuary root-halo beneath the World Tree so it reads unmistakably at every stage (0..4)
+        const wrathful = world.worldTreeWrath >= 35;
+        const ringOuter = wrathful ? (pulse ? 24 : 26) : pulse ? 22 : 14;
+        const ringInner = wrathful ? 26 : 14;
+        const ringHalf = 5 + st;
+        this.fillRectIdx(centerX - ringHalf, footY - 1, ringHalf * 2, 1, ringOuter);
+        this.fillRectIdx(centerX - ringHalf + 2, footY, (ringHalf - 2) * 2, 1, ringInner);
+        this.fillRectIdx(centerX - ringHalf + 1, footY - 2, 1, 2, ringOuter);
+        this.fillRectIdx(centerX + ringHalf - 1, footY - 2, 1, 2, ringOuter);
+
+        let wtSp: Sprite25D;
+        if (st <= 0) wtSp = SPRITES_25D.worldTreeStage0;
+        else if (st === 1) wtSp = SPRITES_25D.worldTreeStage1;
+        else if (st === 2) wtSp = pulse ? SPRITES_25D.worldTree0 : SPRITES_25D.worldTree1;
+        else if (st === 3) wtSp = pulse ? SPRITES_25D.worldTreeStage3_0 : SPRITES_25D.worldTreeStage3_1;
+        else wtSp = pulse ? SPRITES_25D.worldTreeStage4_0 : SPRITES_25D.worldTreeStage4_1;
         this.blitSprite25D(wtSp, centerX, footY, 0, 0, false, false);
+        // Wrath visual cue: pulsing crimson core rune on the World Tree trunk when angered by greedy exploiters!
+        if (wrathful) {
+          const runeCol = ((world.tick >> 2) & 1) === 0 ? 24 : 26;
+          this.fillRectIdx(centerX - 1, footY - 5, 2, 3, runeCol);
+        }
       }
     } else if (rt === ResourceType.TREE && amt > 0) {
       if (viewMode === ViewMode.PHEROMONE_HEAT) {
@@ -495,17 +526,171 @@ export class PixelRenderer {
         const sp = amt > 0 ? SPRITES_25D.berryBushRipe : SPRITES_25D.berryBushEmpty;
         this.blitSprite25D(sp, centerX, footY, 0, 0, false, false);
       }
+    } else if (t === Terrain.ROCK && viewMode !== ViewMode.PHEROMONE_HEAT) {
+      // Seamless neighbor-merged steep 2.5D mountain massif & continuous glacier cordillera!
+      this.drawMergedMountainCell(world, cell, tx, ty, centerX - 4, footY - 7);
     } else if (rt === ResourceType.ORE && amt > 0) {
       this.blitSprite25D(SPRITES_25D.oreDeposit, centerX, footY, 0, 0, false, false);
-    } else if (t === Terrain.ROCK && viewMode !== ViewMode.PHEROMONE_HEAT) {
-      const mSp = world.elevation[cell] >= 7 ? SPRITES_25D.rockSnowPeak : SPRITES_25D.rockMountain;
-      this.blitSprite25D(mSp, centerX, footY, 0, 0, (world.decorVariant[cell] & 1) === 1, false);
     }
 
     // Active tile blaze (arson, wildfire, lightning strike)
     if (world.tileFire[cell] > 0) {
       const fSp = (((world.tick >> 2) + (cell & 1)) & 1) === 0 ? SPRITES_25D.fire0 : SPRITES_25D.fire1;
       this.blitSprite25D(fSp, centerX, footY, 0, 0, ((cell >> 1) & 1) === 1, false);
+    }
+  }
+
+  /**
+   * Procedural 32-color Neighbor-Aware Merged Steep Mountain Massif Autotiler (0 extra BRAM!).
+   * Fuses adjacent Terrain.ROCK cells into continuous, steep, sheer-cliff alpine ranges
+   * with uninterrupted ridge crests, sunlit west faces, shadowed east flanks, continuous snow
+   * ridges (elev >= 7), cast south cliff shadows, and embedded golden ore veins.
+   */
+  private drawMergedMountainCell(
+    world: SimWorld,
+    cell: number,
+    tx: number,
+    ty: number,
+    px0: number,
+    py0: number
+  ): void {
+    const buf = this.indexBuf;
+    const rockN = ty > 0 && world.terrain[cell - GRID_W] === Terrain.ROCK;
+    const rockS = ty < GRID_H - 1 && world.terrain[cell + GRID_W] === Terrain.ROCK;
+    const rockW = tx > 0 && world.terrain[cell - 1] === Terrain.ROCK;
+    const rockE = tx < GRID_W - 1 && world.terrain[cell + 1] === Terrain.ROCK;
+    const isSnow = world.elevation[cell] >= 7;
+    const snowN = rockN && world.elevation[cell - GRID_W] >= 7;
+    const snowS = rockS && world.elevation[cell + GRID_W] >= 7;
+    const snowW = rockW && world.elevation[cell - 1] >= 7;
+    const snowE = rockE && world.elevation[cell + 1] >= 7;
+    const hasOre = world.resourceType[cell] === ResourceType.ORE && world.resourceAmt[cell] > 0;
+
+    // Deterministic gentle crag contour across connected ridge tiles (no isolated spikes!)
+    const hash = ((tx * 7 + ty * 13) ^ (tx >> 1)) & 3;
+    const baseRise = rockN ? 0 : isSnow ? 5 : 4;
+
+    const put = (dx: number, dy: number, col: number): void => {
+      if (dx >= 0 && dx < SCREEN_W && dy >= 0 && dy < SCREEN_H) {
+        buf[dy * SCREEN_W + dx] = col;
+      }
+    };
+
+    for (let x = 0; x < 8; x++) {
+      // Smoothly bevel only exposed outer corners of the massif; keep connected neighbors 100% seamless
+      let colRise = baseRise;
+      if (!rockN) {
+        if (!rockW && x === 0) colRise -= 3;
+        else if (!rockW && x === 1) colRise -= 1;
+        if (!rockE && x === 7) colRise -= 3;
+        else if (!rockE && x === 6) colRise -= 1;
+        if (x >= 2 && x <= 5 && ((x + hash) & 3) === 0) colRise += 1;
+      }
+
+      const yTop = py0 - colRise;
+      const yBot = py0 + 7;
+
+      for (let y = yTop; y <= yBot; y++) {
+        const relY = y - py0;
+        let col = 17; // Slate granite body
+
+        if (!rockN && y === yTop) {
+          col = 0; // Crisp dark skyline silhouette along northern ridge crest
+        } else if (!rockW && x === 0) {
+          col = 0; // Crisp western massif outline
+        } else if (!rockE && x === 7) {
+          col = 0; // Crisp eastern massif outline
+        } else if (!rockS && relY === 7) {
+          col = 0; // Crisp base of sheer southern cliff wall
+        } else if (!rockS && relY >= 3) {
+          // Towering sheer striated southern cliff escarpment (5px steep vertical wall!)
+          if (relY === 3) {
+            col = 18; // Sharp sunlit cliff brow overhang
+          } else if (relY === 4) {
+            col = ((tx * 3 + x) & 1) === 0 ? 17 : 19;
+          } else if (relY === 5) {
+            col = ((tx + x) & 2) === 0 ? 19 : 17;
+          } else {
+            col = ((tx + x) & 1) === 0 ? 19 : 0; // Deep sheer base shadow
+          }
+        } else if (isSnow) {
+          // Sculpted faceted alpine peak spine (NW snow cap + exposed dark rocky ridges & SE cliff shadows — NEVER flat white!)
+          const gx = tx * 8 + x;
+          const gy = ty * 8 + relY;
+          const ridgeWave = ((gx - gy + ((tx * 3 + ty) & 3)) & 7);
+          if (!snowS && relY >= 5) {
+            // Steep rocky shoulder dropping from snow peak into granite cliff
+            col = relY === 5 ? 18 : relY === 6 ? 19 : 17;
+          } else if (!snowE && x >= 5) {
+            // Shadowed icy-slate eastern ridge face
+            col = x === 7 ? 19 : 17;
+          } else if (!snowN && relY <= 1) {
+            col = relY === 0 ? 31 : 20;
+          } else if (!snowW && x <= 2) {
+            col = x === 0 ? 20 : 31;
+          } else if (ridgeWave === 0 || ridgeWave === 1) {
+            col = 31; // Bright sunlit snow crest rib
+          } else if (ridgeWave === 2 || ridgeWave === 3) {
+            col = 20; // Cool alpine snow midtone
+          } else if (ridgeWave === 4) {
+            col = 18; // Exposed pale granite ridge line
+          } else if (ridgeWave === 5 || ridgeWave === 6) {
+            col = 17; // Shadowed slate facet
+          } else {
+            col = 19; // Deep crevasse shadow rib
+          }
+        } else {
+          // Steep faceted granite massif (sun from NW -> bright crest/west, dark terraced strata & east shadow)
+          const gx = tx * 8 + x;
+          const gy = ty * 8 + relY;
+          const diag = (gx + gy * 2) & 7;
+          const stepLedge = (gy + ((tx * 5 + (gx >> 2)) & 3)) & 7;
+          if (!rockN && y === yTop + 1) {
+            col = 18; // Sunlit ridge rim
+          } else if (!rockW && x <= 2) {
+            col = x === 1 ? 18 : 17; // Sunlit western escarpment
+          } else if (!rockE && x >= 5) {
+            col = x === 6 ? 19 : 17; // Steep shadowed eastern wall
+          } else if (rockN && snowN && relY <= 1) {
+            // Snow-to-rock scree rim beneath an alpine snow spine
+            col = ((x + tx) & 1) === 0 ? 20 : 18;
+          } else if (stepLedge === 0) {
+            col = 18; // Sunlit horizontal rock terrace lip
+          } else if (stepLedge === 1) {
+            col = 19; // Sharp under-ledge cliff shadow (creates continuous 2.5D terraced steepness!)
+          } else if (diag === 0) {
+            col = 18; // Diagonal sunlit granite facet
+          } else if (diag === 4 || diag === 5) {
+            col = 19; // Diagonal cliff shadow seam
+          } else {
+            col = 17; // Slate granite body
+          }
+        }
+
+        put(px0 + x, y, col);
+      }
+
+      // 2px steep ground cast shadow south of sheer cliff walls so mountain ranges loom tall!
+      if (!rockS) {
+        const s1 = py0 + 8;
+        const s2 = py0 + 9;
+        if (s1 >= 0 && s1 < SCREEN_H && px0 + x >= 0 && px0 + x < SCREEN_W) {
+          buf[s1 * SCREEN_W + px0 + x] = ((x + tx) & 1) === 0 ? 0 : 19;
+        }
+        if (s2 >= 0 && s2 < SCREEN_H && px0 + x >= 0 && px0 + x < SCREEN_W && ((x + tx) & 1) === 0) {
+          buf[s2 * SCREEN_W + px0 + x] = 19;
+        }
+      }
+    }
+
+    // Embedded gleaming mineral ore veins directly inside the sheer cliff face!
+    if (hasOre) {
+      const oy = !rockS ? py0 + 4 : py0 + 2;
+      put(px0 + 2, oy, 22);
+      put(px0 + 3, oy, 23);
+      put(px0 + 3, oy + 1, 22);
+      put(px0 + 5, oy + 1, 23);
+      put(px0 + 4, oy + 2, 22);
     }
   }
 
@@ -576,6 +761,10 @@ export class PixelRenderer {
       let dotIdx = -1;
       if (state === NpcState.COMBAT || state === NpcState.RAID) {
         dotIdx = (world.tick & 4) === 0 ? 31 : 26;
+      } else if (state === NpcState.WORSHIP) {
+        dotIdx = (world.tick & 4) === 0 ? 22 : 14;
+      } else if (state === NpcState.EXPLOIT) {
+        dotIdx = (world.tick & 4) === 0 ? 24 : 22;
       } else if (state === NpcState.CELEBRATE) {
         dotIdx = (world.tick & 4) === 0 ? 22 : 31;
       } else if (world.npcSick[id] > 0) {
@@ -715,14 +904,36 @@ export class PixelRenderer {
         if (viewMode !== ViewMode.PHEROMONE_HEAT) {
           const elev = world.elevation[cell];
           if (t === Terrain.ROCK) {
+            const rockN = ty > 0 && world.terrain[cell - GRID_W] === Terrain.ROCK;
+            const rockS = ty < GRID_H - 1 && world.terrain[cell + GRID_W] === Terrain.ROCK;
+            const rockW = tx > 0 && world.terrain[cell - 1] === Terrain.ROCK;
+            const rockE = tx < GRID_W - 1 && world.terrain[cell + 1] === Terrain.ROCK;
             if (elev >= 7) {
-              this.fillRectIdx(px0 + 1, py0, 2, 2, 31);
-              buf[py0 * SCREEN_W + px0] = 18;
+              // Faceted alpine snow peak spine (sunlit NW snow, shadowed SE granite ridge — crisp & sculpted!)
+              this.fillRectIdx(px0, py0, 4, 4, 20);
+              this.fillRectIdx(px0, py0, 2, 2, 31);
+              this.fillRectIdx(px0 + 2, py0 + 2, 2, 2, 18);
+              buf[(py0 + 3) * SCREEN_W + px0 + 3] = 17;
+              if (!rockE || world.elevation[cell + 1] < 7) this.fillRectIdx(px0 + 3, py0, 1, 4, 17);
+              if (!rockS || world.elevation[cell + GRID_W] < 7) this.fillRectIdx(px0, py0 + 3, 4, 1, 19);
             } else {
-              buf[py0 * SCREEN_W + px0 + 1] = 31;
-              buf[py0 * SCREEN_W + px0 + 2] = 18;
+              // Seamless merged steep slate massif with craggy strata & NW/SE relief
+              this.fillRectIdx(px0, py0, 4, 4, 17);
+              if (((tx + ty) & 1) === 0) {
+                buf[(py0 + 1) * SCREEN_W + px0 + 1] = 18;
+                buf[(py0 + 2) * SCREEN_W + px0 + 2] = 19;
+              } else {
+                buf[(py0 + 1) * SCREEN_W + px0 + 2] = 19;
+              }
+              if (!rockN) this.fillRectIdx(px0, py0, 4, 1, 18);
+              if (!rockW) this.fillRectIdx(px0, py0, 1, 4, 18);
+              if (!rockE) this.fillRectIdx(px0 + 3, py0, 1, 4, 19);
             }
-            this.fillRectIdx(px0, py0 + 3, 4, 1, 19);
+            if (!rockS) {
+              // Sheer southern cliff face + cast shadow line!
+              this.fillRectIdx(px0, py0 + 2, 4, 1, 19);
+              this.fillRectIdx(px0, py0 + 3, 4, 1, 0);
+            }
           } else if (t >= Terrain.SAND && ty < GRID_H - 1 && world.terrain[cell + GRID_W] <= Terrain.SHALLOW_WATER) {
             const lip = t === Terrain.SAND ? 6 : 9;
             this.fillRectIdx(px0, py0 + 3, 4, 1, lip);
@@ -842,6 +1053,11 @@ export class PixelRenderer {
             this.fillRectIdx(px0 - 1, py0 - 1, 6, 4, 5);
             this.fillRectIdx(px0, py0, 4, 2, 22);
             buf[py0 * SCREEN_W + px0 + 1] = pCol;
+          } else if (b === BuildingType.SHRINE) {
+            this.fillRectIdx(px0, py0 - 1, 4, 5, 0);
+            this.fillRectIdx(px0 + 1, py0, 2, 3, 18);
+            buf[py0 * SCREEN_W + px0 + 1] = ((world.tick >> 4) & 1) === 0 ? 22 : 14;
+            buf[(py0 + 2) * SCREEN_W + px0 + 2] = pCol;
           } else if (b === BuildingType.HOUSE) {
             this.fillRectIdx(px0, py0, 4, 4, 0);
             this.fillRectIdx(px0, py0, 4, 2, pCol);
@@ -855,11 +1071,22 @@ export class PixelRenderer {
           }
         } else if (viewMode !== ViewMode.PHEROMONE_HEAT) {
           if (rt === ResourceType.WORLD_TREE) {
-            // Iconic Sacred World Tree beacon in Global 4x4 overview
-            this.fillRectIdx(px0 - 2, py0 - 3, 8, 6, 13);
-            this.fillRectIdx(px0 - 1, py0 - 2, 6, 4, 14);
-            this.fillRectIdx(px0, py0 - 1, 4, 2, ((world.tick >> 4) & 1) === 0 ? 22 : 31);
-            this.fillRectIdx(px0 + 1, py0 + 2, 2, 3, 9);
+            // Growing 5-stage Sacred World Tree landmark in Global 4x4 overview!
+            const st = world.worldTreeStage;
+            const pulseC =
+              world.worldTreeWrath >= 45
+                ? ((world.tick >> 3) & 1) === 0
+                  ? 24
+                  : 22
+                : ((world.tick >> 4) & 1) === 0
+                  ? 22
+                  : 31;
+            const halfW = 2 + st; // 2..6 -> width 4..12 px
+            const hCanopy = 3 + st; // 3..7 px tall
+            this.fillRectIdx(px0 + 2 - halfW, py0 + 1 - hCanopy, halfW * 2, hCanopy, 13);
+            this.fillRectIdx(px0 + 3 - halfW, py0 + 2 - hCanopy, Math.max(2, halfW * 2 - 2), Math.max(2, hCanopy - 2), 14);
+            this.fillRectIdx(px0 + 1, py0 - (st >> 1), 2, 2, pulseC);
+            this.fillRectIdx(px0 + 1, py0 + 1, 2, 2 + (st >= 3 ? 1 : 0), 9);
           } else if (rt === ResourceType.TREE && amt > 0) {
             const sp = world.treeSpecies[cell] as TreeSpecies;
             const stage = world.getTreeStageAt(cell);
@@ -1026,26 +1253,26 @@ export class PixelRenderer {
       }
     }
 
-    // 2.5D Terraced Cliff Escarpments & Sunlit Ridge Rims (pure 32-color pixel relief!)
-    if (elev >= 4 && t >= Terrain.SAND) {
+    // 2.5D Terraced Cliff Escarpments & Sunlit Ridge Rims (pure 32-color pixel relief; ROCK uses merged massif pass!)
+    if (elev >= 4 && t >= Terrain.SAND && t !== Terrain.ROCK) {
       const dropSouth = ty < GRID_H - 1 && world.elevation[cell + GRID_W] < elev;
       const dropNorth = ty > 0 && world.elevation[cell - GRID_W] < elev;
       const dropWest = tx > 0 && world.elevation[cell - 1] < elev;
       const dropEast = tx < GRID_W - 1 && world.elevation[cell + 1] < elev;
 
       if (dropNorth) {
-        this.fillRectIdx(px0, py0, 8, 1, t === Terrain.ROCK ? 18 : 14);
+        this.fillRectIdx(px0, py0, 8, 1, 14);
       }
       if (dropWest) {
-        this.fillRectIdx(px0, py0, 1, 8, t === Terrain.ROCK ? 18 : 14);
+        this.fillRectIdx(px0, py0, 1, 8, 14);
       }
       if (dropEast) {
-        this.fillRectIdx(px0 + 7, py0, 1, 8, t === Terrain.ROCK ? 19 : 12);
+        this.fillRectIdx(px0 + 7, py0, 1, 8, 12);
       }
       if (dropSouth) {
         if (elev >= 5) {
           // 3px steep rocky-earth highland cliff wall
-          this.fillRectIdx(px0, py0 + 4, 8, 1, t === Terrain.ROCK ? 18 : 12);
+          this.fillRectIdx(px0, py0 + 4, 8, 1, 12);
           for (let x = 0; x < 8; x++) {
             buf[(py0 + 5) * SCREEN_W + px0 + x] = ((tx + x) & 1) === 0 ? 17 : 8;
             buf[(py0 + 6) * SCREEN_W + px0 + x] = ((tx + x) & 2) === 0 ? 19 : 9;
@@ -1611,7 +1838,14 @@ export class MinimapRenderer {
         else if (t === Terrain.SHALLOW_WATER) col = 3;
         else if (t === Terrain.SAND) col = 5;
         else if (t === Terrain.FERTILE) col = 15;
-        else if (t === Terrain.ROCK) col = elev >= 7 ? 31 : 17;
+        else if (t === Terrain.ROCK) {
+          col =
+            elev >= 7
+              ? 20
+              : ty + 1 < GRID_H && world.terrain[cell + GRID_W] !== Terrain.ROCK
+                ? 19
+                : 17;
+        }
         else if (world.resourceType[cell] === ResourceType.WORLD_TREE) col = 22;
         else if (world.resourceType[cell] === ResourceType.TREE && world.resourceAmt[cell] > 0) {
           const sp = world.treeSpecies[cell] as TreeSpecies;
@@ -1632,7 +1866,7 @@ export class MinimapRenderer {
               ? 3
               : b === BuildingType.CASTLE || b === BuildingType.HOSPITAL
                 ? 31
-                : b === BuildingType.COLOSSEUM
+                : b === BuildingType.COLOSSEUM || b === BuildingType.SHRINE
                   ? 22
                   : b === BuildingType.LIBRARY
                     ? 29
@@ -1686,15 +1920,29 @@ export class MinimapRenderer {
       }
     }
 
-    // Sacred World Tree beacon on minimap
+    // Growing Sacred World Tree beacon on minimap (scales across stages 0..4, pulses crimson if wrathful!)
     if (world.worldTreeX > 0 && world.worldTreeY > 0) {
       const wx = world.worldTreeX;
       const wy = world.worldTreeY;
-      const pulse = ((world.tick >> 4) & 1) === 0 ? 22 : 31;
-      if (wy > 0) buf[(wy - 1) * GRID_W + wx] = 14;
-      if (wy + 1 < GRID_H) buf[(wy + 1) * GRID_W + wx] = 14;
-      if (wx > 0) buf[wy * GRID_W + wx - 1] = 14;
-      if (wx + 1 < GRID_W) buf[wy * GRID_W + wx + 1] = 14;
+      const pulse =
+        world.worldTreeWrath >= 45
+          ? ((world.tick >> 3) & 1) === 0
+            ? 24
+            : 22
+          : ((world.tick >> 4) & 1) === 0
+            ? 22
+            : 31;
+      const halo = world.worldTreeWrath >= 45 ? 26 : 14;
+      if (wy > 0) buf[(wy - 1) * GRID_W + wx] = halo;
+      if (wy + 1 < GRID_H) buf[(wy + 1) * GRID_W + wx] = halo;
+      if (wx > 0) buf[wy * GRID_W + wx - 1] = halo;
+      if (wx + 1 < GRID_W) buf[wy * GRID_W + wx + 1] = halo;
+      if (world.worldTreeStage >= 3) {
+        if (wy > 0 && wx > 0) buf[(wy - 1) * GRID_W + wx - 1] = 13;
+        if (wy > 0 && wx + 1 < GRID_W) buf[(wy - 1) * GRID_W + wx + 1] = 13;
+        if (wy + 1 < GRID_H && wx > 0) buf[(wy + 1) * GRID_W + wx - 1] = 13;
+        if (wy + 1 < GRID_H && wx + 1 < GRID_W) buf[(wy + 1) * GRID_W + wx + 1] = 13;
+      }
       buf[wy * GRID_W + wx] = pulse;
     }
 

@@ -1,0 +1,662 @@
+[
+  {
+    "index": 0,
+    "key": "npcGatherer0",
+    "byteOffset": 0,
+    "byteLength": 48,
+    "w": 6,
+    "h": 8,
+    "anchorX": 3,
+    "anchorY": 7
+  },
+  {
+    "index": 1,
+    "key": "npcGatherer1",
+    "byteOffset": 48,
+    "byteLength": 48,
+    "w": 6,
+    "h": 8,
+    "anchorX": 3,
+    "anchorY": 7
+  },
+  {
+    "index": 2,
+    "key": "npcBuilder0",
+    "byteOffset": 96,
+    "byteLength": 48,
+    "w": 6,
+    "h": 8,
+    "anchorX": 3,
+    "anchorY": 7
+  },
+  {
+    "index": 3,
+    "key": "npcBuilder1",
+    "byteOffset": 144,
+    "byteLength": 48,
+    "w": 6,
+    "h": 8,
+    "anchorX": 3,
+    "anchorY": 7
+  },
+  {
+    "index": 4,
+    "key": "npcExplorer0",
+    "byteOffset": 192,
+    "byteLength": 48,
+    "w": 6,
+    "h": 8,
+    "anchorX": 3,
+    "anchorY": 7
+  },
+  {
+    "index": 5,
+    "key": "npcExplorer1",
+    "byteOffset": 240,
+    "byteLength": 48,
+    "w": 6,
+    "h": 8,
+    "anchorX": 3,
+    "anchorY": 7
+  },
+  {
+    "index": 6,
+    "key": "npcGuard0",
+    "byteOffset": 288,
+    "byteLength": 48,
+    "w": 6,
+    "h": 8,
+    "anchorX": 3,
+    "anchorY": 7
+  },
+  {
+    "index": 7,
+    "key": "npcGuard1",
+    "byteOffset": 336,
+    "byteLength": 48,
+    "w": 6,
+    "h": 8,
+    "anchorX": 3,
+    "anchorY": 7
+  },
+  {
+    "index": 8,
+    "key": "dog0",
+    "byteOffset": 384,
+    "byteLength": 25,
+    "w": 5,
+    "h": 5,
+    "anchorX": 2,
+    "anchorY": 4
+  },
+  {
+    "index": 9,
+    "key": "dog1",
+    "byteOffset": 409,
+    "byteLength": 25,
+    "w": 5,
+    "h": 5,
+    "anchorX": 2,
+    "anchorY": 4
+  },
+  {
+    "index": 10,
+    "key": "deer0",
+    "byteOffset": 434,
+    "byteLength": 49,
+    "w": 7,
+    "h": 7,
+    "anchorX": 3,
+    "anchorY": 6
+  },
+  {
+    "index": 11,
+    "key": "deer1",
+    "byteOffset": 483,
+    "byteLength": 49,
+    "w": 7,
+    "h": 7,
+    "anchorX": 3,
+    "anchorY": 6
+  },
+  {
+    "index": 12,
+    "key": "wolf0",
+    "byteOffset": 532,
+    "byteLength": 42,
+    "w": 7,
+    "h": 6,
+    "anchorX": 3,
+    "anchorY": 5
+  },
+  {
+    "index": 13,
+    "key": "wolf1",
+    "byteOffset": 574,
+    "byteLength": 42,
+    "w": 7,
+    "h": 6,
+    "anchorX": 3,
+    "anchorY": 5
+  },
+  {
+    "index": 14,
+    "key": "fish0",
+    "byteOffset": 616,
+    "byteLength": 20,
+    "w": 5,
+    "h": 4,
+    "anchorX": 2,
+    "anchorY": 2
+  },
+  {
+    "index": 15,
+    "key": "fish1",
+    "byteOffset": 636,
+    "byteLength": 20,
+    "w": 5,
+    "h": 4,
+    "anchorX": 2,
+    "anchorY": 2
+  },
+  {
+    "index": 16,
+    "key": "berryBushRipe",
+    "byteOffset": 656,
+    "byteLength": 64,
+    "w": 8,
+    "h": 8,
+    "anchorX": 4,
+    "anchorY": 7
+  },
+  {
+    "index": 17,
+    "key": "berryBushEmpty",
+    "byteOffset": 720,
+    "byteLength": 64,
+    "w": 8,
+    "h": 8,
+    "anchorX": 4,
+    "anchorY": 7
+  },
+  {
+    "index": 18,
+    "key": "treeStump",
+    "byteOffset": 784,
+    "byteLength": 56,
+    "w": 8,
+    "h": 7,
+    "anchorX": 4,
+    "anchorY": 6
+  },
+  {
+    "index": 19,
+    "key": "treeSapling",
+    "byteOffset": 840,
+    "byteLength": 80,
+    "w": 8,
+    "h": 10,
+    "anchorX": 4,
+    "anchorY": 9
+  },
+  {
+    "index": 20,
+    "key": "treeOak",
+    "byteOffset": 920,
+    "byteLength": 140,
+    "w": 10,
+    "h": 14,
+    "anchorX": 5,
+    "anchorY": 13
+  },
+  {
+    "index": 21,
+    "key": "treePine",
+    "byteOffset": 1060,
+    "byteLength": 150,
+    "w": 10,
+    "h": 15,
+    "anchorX": 5,
+    "anchorY": 14
+  },
+  {
+    "index": 22,
+    "key": "rockMountain",
+    "byteOffset": 1210,
+    "byteLength": 120,
+    "w": 10,
+    "h": 12,
+    "anchorX": 5,
+    "anchorY": 11
+  },
+  {
+    "index": 23,
+    "key": "oreDeposit",
+    "byteOffset": 1330,
+    "byteLength": 90,
+    "w": 9,
+    "h": 10,
+    "anchorX": 4,
+    "anchorY": 9
+  },
+  {
+    "index": 24,
+    "key": "palisade",
+    "byteOffset": 1420,
+    "byteLength": 80,
+    "w": 8,
+    "h": 10,
+    "anchorX": 4,
+    "anchorY": 9
+  },
+  {
+    "index": 25,
+    "key": "dock",
+    "byteOffset": 1500,
+    "byteLength": 90,
+    "w": 10,
+    "h": 9,
+    "anchorX": 5,
+    "anchorY": 8
+  },
+  {
+    "index": 26,
+    "key": "totem0",
+    "byteOffset": 1590,
+    "byteLength": 140,
+    "w": 10,
+    "h": 14,
+    "anchorX": 5,
+    "anchorY": 13
+  },
+  {
+    "index": 27,
+    "key": "totem1",
+    "byteOffset": 1730,
+    "byteLength": 140,
+    "w": 10,
+    "h": 14,
+    "anchorX": 5,
+    "anchorY": 13
+  },
+  {
+    "index": 28,
+    "key": "house",
+    "byteOffset": 1870,
+    "byteLength": 144,
+    "w": 12,
+    "h": 12,
+    "anchorX": 6,
+    "anchorY": 11
+  },
+  {
+    "index": 29,
+    "key": "hall",
+    "byteOffset": 2014,
+    "byteLength": 210,
+    "w": 14,
+    "h": 15,
+    "anchorX": 7,
+    "anchorY": 14
+  },
+  {
+    "index": 30,
+    "key": "tower",
+    "byteOffset": 2224,
+    "byteLength": 150,
+    "w": 10,
+    "h": 15,
+    "anchorX": 5,
+    "anchorY": 14
+  },
+  {
+    "index": 31,
+    "key": "npcChild0",
+    "byteOffset": 2374,
+    "byteLength": 30,
+    "w": 5,
+    "h": 6,
+    "anchorX": 2,
+    "anchorY": 5
+  },
+  {
+    "index": 32,
+    "key": "npcChild1",
+    "byteOffset": 2404,
+    "byteLength": 30,
+    "w": 5,
+    "h": 6,
+    "anchorX": 2,
+    "anchorY": 5
+  },
+  {
+    "index": 33,
+    "key": "castle",
+    "byteOffset": 2434,
+    "byteLength": 440,
+    "w": 22,
+    "h": 20,
+    "anchorX": 11,
+    "anchorY": 19
+  },
+  {
+    "index": 34,
+    "key": "arena0",
+    "byteOffset": 2874,
+    "byteLength": 224,
+    "w": 16,
+    "h": 14,
+    "anchorX": 8,
+    "anchorY": 13
+  },
+  {
+    "index": 35,
+    "key": "arena1",
+    "byteOffset": 3098,
+    "byteLength": 224,
+    "w": 16,
+    "h": 14,
+    "anchorX": 8,
+    "anchorY": 13
+  },
+  {
+    "index": 36,
+    "key": "theater0",
+    "byteOffset": 3322,
+    "byteLength": 196,
+    "w": 14,
+    "h": 14,
+    "anchorX": 7,
+    "anchorY": 13
+  },
+  {
+    "index": 37,
+    "key": "theater1",
+    "byteOffset": 3518,
+    "byteLength": 196,
+    "w": 14,
+    "h": 14,
+    "anchorX": 7,
+    "anchorY": 13
+  },
+  {
+    "index": 38,
+    "key": "fire0",
+    "byteOffset": 3714,
+    "byteLength": 80,
+    "w": 8,
+    "h": 10,
+    "anchorX": 4,
+    "anchorY": 9
+  },
+  {
+    "index": 39,
+    "key": "fire1",
+    "byteOffset": 3794,
+    "byteLength": 80,
+    "w": 8,
+    "h": 10,
+    "anchorX": 4,
+    "anchorY": 9
+  },
+  {
+    "index": 40,
+    "key": "boat0",
+    "byteOffset": 3874,
+    "byteLength": 144,
+    "w": 12,
+    "h": 12,
+    "anchorX": 6,
+    "anchorY": 10
+  },
+  {
+    "index": 41,
+    "key": "boat1",
+    "byteOffset": 4018,
+    "byteLength": 144,
+    "w": 12,
+    "h": 12,
+    "anchorX": 6,
+    "anchorY": 10
+  },
+  {
+    "index": 42,
+    "key": "treeSaplingMaple",
+    "byteOffset": 4162,
+    "byteLength": 48,
+    "w": 6,
+    "h": 8,
+    "anchorX": 3,
+    "anchorY": 7
+  },
+  {
+    "index": 43,
+    "key": "treeSaplingBlossom",
+    "byteOffset": 4210,
+    "byteLength": 48,
+    "w": 6,
+    "h": 8,
+    "anchorX": 3,
+    "anchorY": 7
+  },
+  {
+    "index": 44,
+    "key": "treeSaplingPine",
+    "byteOffset": 4258,
+    "byteLength": 48,
+    "w": 6,
+    "h": 8,
+    "anchorX": 3,
+    "anchorY": 7
+  },
+  {
+    "index": 45,
+    "key": "treeMaple",
+    "byteOffset": 4306,
+    "byteLength": 140,
+    "w": 10,
+    "h": 14,
+    "anchorX": 5,
+    "anchorY": 13
+  },
+  {
+    "index": 46,
+    "key": "treeBlossom",
+    "byteOffset": 4446,
+    "byteLength": 140,
+    "w": 10,
+    "h": 14,
+    "anchorX": 5,
+    "anchorY": 13
+  },
+  {
+    "index": 47,
+    "key": "treeShedding",
+    "byteOffset": 4586,
+    "byteLength": 140,
+    "w": 10,
+    "h": 14,
+    "anchorX": 5,
+    "anchorY": 13
+  },
+  {
+    "index": 48,
+    "key": "treeOakAncient",
+    "byteOffset": 4726,
+    "byteLength": 252,
+    "w": 14,
+    "h": 18,
+    "anchorX": 7,
+    "anchorY": 17
+  },
+  {
+    "index": 49,
+    "key": "treePineAncient",
+    "byteOffset": 4978,
+    "byteLength": 266,
+    "w": 14,
+    "h": 19,
+    "anchorX": 7,
+    "anchorY": 18
+  },
+  {
+    "index": 50,
+    "key": "treeMapleAncient",
+    "byteOffset": 5244,
+    "byteLength": 252,
+    "w": 14,
+    "h": 18,
+    "anchorX": 7,
+    "anchorY": 17
+  },
+  {
+    "index": 51,
+    "key": "treeBlossomAncient",
+    "byteOffset": 5496,
+    "byteLength": 252,
+    "w": 14,
+    "h": 18,
+    "anchorX": 7,
+    "anchorY": 17
+  },
+  {
+    "index": 52,
+    "key": "worldTree0",
+    "byteOffset": 5748,
+    "byteLength": 576,
+    "w": 24,
+    "h": 24,
+    "anchorX": 12,
+    "anchorY": 23
+  },
+  {
+    "index": 53,
+    "key": "worldTree1",
+    "byteOffset": 6324,
+    "byteLength": 576,
+    "w": 24,
+    "h": 24,
+    "anchorX": 12,
+    "anchorY": 23
+  },
+  {
+    "index": 54,
+    "key": "rockSnowPeak",
+    "byteOffset": 6900,
+    "byteLength": 180,
+    "w": 12,
+    "h": 15,
+    "anchorX": 6,
+    "anchorY": 14
+  },
+  {
+    "index": 55,
+    "key": "hospital",
+    "byteOffset": 7080,
+    "byteLength": 156,
+    "w": 12,
+    "h": 13,
+    "anchorX": 6,
+    "anchorY": 12
+  },
+  {
+    "index": 56,
+    "key": "library",
+    "byteOffset": 7236,
+    "byteLength": 168,
+    "w": 12,
+    "h": 14,
+    "anchorX": 6,
+    "anchorY": 13
+  },
+  {
+    "index": 57,
+    "key": "colosseum0",
+    "byteOffset": 7404,
+    "byteLength": 252,
+    "w": 18,
+    "h": 14,
+    "anchorX": 9,
+    "anchorY": 13
+  },
+  {
+    "index": 58,
+    "key": "colosseum1",
+    "byteOffset": 7656,
+    "byteLength": 252,
+    "w": 18,
+    "h": 14,
+    "anchorX": 9,
+    "anchorY": 13
+  },
+  {
+    "index": 59,
+    "key": "shrine",
+    "byteOffset": 7908,
+    "byteLength": 120,
+    "w": 10,
+    "h": 12,
+    "anchorX": 5,
+    "anchorY": 11
+  },
+  {
+    "index": 60,
+    "key": "worldTreeStage0",
+    "byteOffset": 8028,
+    "byteLength": 168,
+    "w": 12,
+    "h": 14,
+    "anchorX": 6,
+    "anchorY": 13
+  },
+  {
+    "index": 61,
+    "key": "worldTreeStage1",
+    "byteOffset": 8196,
+    "byteLength": 288,
+    "w": 16,
+    "h": 18,
+    "anchorX": 8,
+    "anchorY": 17
+  },
+  {
+    "index": 62,
+    "key": "worldTreeStage3_0",
+    "byteOffset": 8484,
+    "byteLength": 784,
+    "w": 28,
+    "h": 28,
+    "anchorX": 14,
+    "anchorY": 27
+  },
+  {
+    "index": 63,
+    "key": "worldTreeStage3_1",
+    "byteOffset": 9268,
+    "byteLength": 784,
+    "w": 28,
+    "h": 28,
+    "anchorX": 14,
+    "anchorY": 27
+  },
+  {
+    "index": 64,
+    "key": "worldTreeStage4_0",
+    "byteOffset": 10052,
+    "byteLength": 1088,
+    "w": 34,
+    "h": 32,
+    "anchorX": 17,
+    "anchorY": 31
+  },
+  {
+    "index": 65,
+    "key": "worldTreeStage4_1",
+    "byteOffset": 11140,
+    "byteLength": 1088,
+    "w": 34,
+    "h": 32,
+    "anchorX": 17,
+    "anchorY": 31
+  }
+]

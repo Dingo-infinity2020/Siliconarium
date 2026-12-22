@@ -53,6 +53,10 @@ import {
   WORLD_MAX_X,
   WORLD_MAX_Y,
   WORLD_STYLE_NAMES,
+  WORLD_TREE_AURA_RADIUS,
+  WORLD_TREE_STAGE_NAMES_EN,
+  WORLD_TREE_STAGE_NAMES_ZH,
+  WORLD_TREE_STAGE_THRESHOLDS,
   WeatherType,
   WorldMapStyle,
   getRegionNameZh,
@@ -83,7 +87,9 @@ export interface TribeStats {
   hospitals: number;
   libraries: number;
   colosseums: number;
+  shrines: number;
   bridges: number;
+  treeAttitude: number;
   farms: number;
   docks: number;
   boats: number;
@@ -148,6 +154,15 @@ export interface SimSummary {
   worldStyle: WorldMapStyle;
   worldTreeX: number;
   worldTreeY: number;
+  worldTreeVitality: number;
+  worldTreeStage: number;
+  worldTreeWrath: number;
+  worldTreeAbsorbed: number;
+  worldTreeOfferings: number;
+  worldTreeExploits: number;
+  totalWorshippers: number;
+  totalExploiters: number;
+  shrineCount: number;
   totalPop: number;
   totalCreatures: number;
   ecologicalCapacity: number;
@@ -266,10 +281,18 @@ export class SimWorld {
   public tileFire = new Uint8Array(GRID_CELLS);   // 0=none, 1..7 active fire intensity
   public treeAge = new Uint16Array(GRID_CELLS);   // plant aging lifecycle counter
 
-  // World Geography Archetype & Sacred World Tree coordinates
-  public worldStyle: WorldMapStyle = WorldMapStyle.ARCHIPELAGO;
+  // World Geography Archetype & Living Sacred World Tree state registers
+  public worldStyle: WorldMapStyle = WorldMapStyle.CRESCENT_CALDERA;
   public worldTreeX: number = 0;
   public worldTreeY: number = 0;
+  public worldTreeVitality: number = SIM_RULES.worldTreeInitialVitality;
+  public worldTreeStage: number = 0;
+  public worldTreeWrath: number = 0;
+  public worldTreeAbsorbed: number = 0;
+  public worldTreeOfferings: number = 0;
+  public worldTreeExploits: number = 0;
+  public lastExploitTribe: TribeId = 0;
+  public lastExploitTick: number = -999;
 
   // Half-resolution 80x45 pheromone BRAM (3,600 macro-cells, 6 tribe home channels)
   public pherFood = new Uint8Array(PHER_CELLS);
@@ -390,7 +413,9 @@ export class SimWorld {
   public tribeHospitals = new Int16Array(MAX_TRIBES + 1);
   public tribeLibraries = new Int16Array(MAX_TRIBES + 1);
   public tribeColosseums = new Int16Array(MAX_TRIBES + 1);
+  public tribeShrines = new Int16Array(MAX_TRIBES + 1);
   public tribeBridges = new Int16Array(MAX_TRIBES + 1);
+  public tribeTreeAttitude = new Int8Array(MAX_TRIBES + 1); // -100..+100 (+Devout Pilgrim, -Greedy Exploiter)
   public tribeFarms = new Int16Array(MAX_TRIBES + 1);
   public tribeDocks = new Int16Array(MAX_TRIBES + 1);
   public tribeBoats = new Int16Array(MAX_TRIBES + 1);
@@ -416,6 +441,8 @@ export class SimWorld {
   public activeFires: number = 0;
   public totalSickNpcs: number = 0;
   public totalRestingNpcs: number = 0;
+  public totalWorshippers: number = 0;
+  public totalExploiters: number = 0;
   public totalCastles: number = 0;
   public totalMoats: number = 0;
   public totalArenas: number = 0;
@@ -423,6 +450,7 @@ export class SimWorld {
   public totalHospitals: number = 0;
   public totalLibraries: number = 0;
   public totalColosseums: number = 0;
+  public totalShrines: number = 0;
   public totalBridges: number = 0;
   public worldAtPeace: boolean = true;
 
@@ -445,6 +473,7 @@ export class SimWorld {
     drought: -100,
     locust: -100,
     festival: -100,
+    world_tree: -100,
   };
   public liveSubtitle: string = '晨曦初照，多个原生氏族正在广袤大陆上燃起营火。';
   public liveSubtitleEn: string = 'DAWN OF A NEW ERA: TRIBES KINDLE HEARTH FIRES ACROSS THE REALM.';
@@ -482,6 +511,14 @@ export class SimWorld {
     this.treeAge.fill(0);
     this.worldTreeX = 0;
     this.worldTreeY = 0;
+    this.worldTreeVitality = SIM_RULES.worldTreeInitialVitality;
+    this.worldTreeStage = 0;
+    this.worldTreeWrath = 0;
+    this.worldTreeAbsorbed = 0;
+    this.worldTreeOfferings = 0;
+    this.worldTreeExploits = 0;
+    this.lastExploitTribe = 0;
+    this.lastExploitTick = -999;
     this.pherFood.fill(0);
     this.pherDanger.fill(0);
     this.pherHome.fill(0);
@@ -539,7 +576,9 @@ export class SimWorld {
     this.tribeHospitals.fill(0);
     this.tribeLibraries.fill(0);
     this.tribeColosseums.fill(0);
+    this.tribeShrines.fill(0);
     this.tribeBridges.fill(0);
+    this.tribeTreeAttitude.fill(0);
     this.tribeFarms.fill(0);
     this.tribeDocks.fill(0);
     this.tribeBoats.fill(0);
@@ -559,6 +598,8 @@ export class SimWorld {
     this.activeFires = 0;
     this.totalSickNpcs = 0;
     this.totalRestingNpcs = 0;
+    this.totalWorshippers = 0;
+    this.totalExploiters = 0;
     this.totalCastles = 0;
     this.totalMoats = 0;
     this.totalArenas = 0;
@@ -566,6 +607,7 @@ export class SimWorld {
     this.totalHospitals = 0;
     this.totalLibraries = 0;
     this.totalColosseums = 0;
+    this.totalShrines = 0;
     this.totalBridges = 0;
     this.worldAtPeace = true;
 
@@ -587,6 +629,7 @@ export class SimWorld {
       drought: -100,
       locust: -100,
       festival: -100,
+      world_tree: -100,
     };
     this.lastSubtitleTick = 0;
 
@@ -802,7 +845,11 @@ export class SimWorld {
     return (top * (step - fy) + bot * fy) >> (scaleShift * 2);
   }
 
-  /** Generate rich 160x90 multi-island & terraced-elevation world using pure integer noise */
+  /**
+   * Generate physically-grounded, eccentric & cohesive 160x90 landforms using pure-integer
+   * domain warping, tectonic ridge curves, fjord carving, coastal smoothing, and merged
+   * continuous mountain cordilleras (eliminating scattered tiny islands & isolated rock spikes).
+   */
   private generateMap(): void {
     const cW = 14;
     const cH = 9;
@@ -816,10 +863,14 @@ export class SimWorld {
     const elevFine = new Uint8Array(fW * fH);
     const moistCoarse = new Uint8Array(cW * cH);
     const moistMid = new Uint8Array(mW * mH);
+    const warpXField = new Uint8Array(cW * cH);
+    const warpYField = new Uint8Array(cW * cH);
 
     for (let i = 0; i < elevCoarse.length; i++) {
       elevCoarse[i] = this.lfsr.nextBits(8);
       moistCoarse[i] = this.lfsr.nextBits(8);
+      warpXField[i] = this.lfsr.nextBits(8);
+      warpYField[i] = this.lfsr.nextBits(8);
     }
     for (let i = 0; i < elevMid.length; i++) {
       elevMid[i] = this.lfsr.nextBits(8);
@@ -829,153 +880,311 @@ export class SimWorld {
       elevFine[i] = this.lfsr.nextBits(8);
     }
 
-    // Choose 1 of 4 distinct world geographies deterministically via LFSR
+    // Choose 1 of 4 dramatic, cohesive, physically-grounded landforms deterministically via LFSR
     this.worldStyle = this.lfsr.nextBits(2) as WorldMapStyle;
 
-    // Pure-integer island landmass descriptors: [centerX, centerY, radX, radY, peakBoost]
-    const islands: Array<[number, number, number, number, number]> = [];
+    // Optional deterministic mirror/flip for rich seed variety while keeping physics sound
+    const flipX = this.lfsr.nextBits(1) === 1;
+    const flipY = this.lfsr.nextBits(1) === 1;
     const jit = (span: number) => this.lfsr.nextRange(span * 2 + 1) - span;
+    const shiftX = jit(6);
+    const shiftY = jit(4);
 
-    if (this.worldStyle === WorldMapStyle.ARCHIPELAGO) {
-      // 7 distinct isolated islands of varied sizes separated by navigable channels & bridgeable straits
-      islands.push(
-        [28 + jit(5), 24 + jit(4), 22, 16, 152],
-        [78 + jit(6), 20 + jit(4), 21, 15, 164],
-        [130 + jit(5), 25 + jit(4), 22, 16, 158],
-        [30 + jit(5), 65 + jit(4), 23, 16, 156],
-        [82 + jit(6), 68 + jit(4), 22, 15, 166],
-        [130 + jit(5), 64 + jit(4), 22, 16, 154],
-        [80 + jit(4), 45 + jit(3), 15, 11, 168] // Central sacred islet!
-      );
-    } else if (this.worldStyle === WorldMapStyle.TWIN_CONTINENTS) {
-      // Two rugged highland continents separated by a winding sea strait + 3 outer isolated islands
-      islands.push(
-        [40 + jit(4), 42 + jit(4), 32, 26, 166],
-        [120 + jit(4), 48 + jit(4), 32, 26, 168],
-        [80 + jit(4), 17 + jit(3), 16, 11, 146],
-        [80 + jit(4), 74 + jit(3), 16, 11, 148],
-        [80 + jit(3), 45 + jit(3), 12, 10, 158]
-      );
-    } else if (this.worldStyle === WorldMapStyle.ATOLL_LAGOON) {
-      // Ring of 6 mountainous islands around an inland sea + central highland sanctuary isle
-      islands.push(
-        [44 + jit(4), 20 + jit(3), 24, 14, 158],
-        [114 + jit(4), 20 + jit(3), 24, 14, 162],
-        [24 + jit(3), 48 + jit(4), 19, 17, 154],
-        [136 + jit(3), 48 + jit(4), 19, 17, 160],
-        [52 + jit(4), 72 + jit(3), 25, 14, 158],
-        [108 + jit(4), 72 + jit(3), 25, 14, 156],
-        [80 + jit(3), 45 + jit(3), 16, 12, 172] // Sacred central island
-      );
-    } else {
-      // HIGHLAND_ISLES: dramatic alpine continent + 4 coastal isolated islands
-      islands.push(
-        [68 + jit(5), 44 + jit(4), 38, 25, 178],
-        [132 + jit(4), 24 + jit(4), 21, 15, 156],
-        [132 + jit(4), 66 + jit(4), 22, 15, 160],
-        [24 + jit(3), 22 + jit(3), 18, 14, 150],
-        [26 + jit(3), 68 + jit(3), 19, 14, 152]
-      );
-    }
+    // Pure-integer distance-squared to a line segment (returns distSq * 4 in integer units)
+    const segDistSq = (px: number, py: number, ax: number, ay: number, bx: number, by: number): number => {
+      const abx = bx - ax;
+      const aby = by - ay;
+      const abLenSq = abx * abx + aby * aby;
+      if (abLenSq <= 0) {
+        const dx = px - ax;
+        const dy = py - ay;
+        return dx * dx + dy * dy;
+      }
+      const apx = px - ax;
+      const apy = py - ay;
+      let t = ((apx * abx + apy * aby) << 8) / abLenSq;
+      t = t < 0 ? 0 : t > 256 ? 256 : t | 0;
+      const cx = ax + ((abx * t) >> 8);
+      const cy = ay + ((aby * t) >> 8);
+      const dx = px - cx;
+      const dy = py - cy;
+      return dx * dx + dy * dy;
+    };
+
+    const heightMap = new Int16Array(GRID_CELLS);
+    const moistMap = new Uint8Array(GRID_CELLS);
+    const m1Map = new Uint8Array(GRID_CELLS);
 
     for (let y = 0; y < GRID_H; y++) {
       for (let x = 0; x < GRID_W; x++) {
         const idx = y * GRID_W + x;
         this.decorVariant[idx] = this.lfsr.nextBits(2);
 
+        // Pure-integer domain warping (+-10 tiles) gives coastlines authentic peninsulas, coves & arcs!
+        const wxNoise = this.sampleIntNoise(warpXField, cW, cH, x, y, 4) - 128;
+        const wyNoise = this.sampleIntNoise(warpYField, cW, cH, x, y, 4) - 128;
+        const ux = (flipX ? GRID_W - 1 - x : x) + ((wxNoise * 11) >> 7) + shiftX;
+        const uy = (flipY ? GRID_H - 1 - y : y) + ((wyNoise * 8) >> 7) + shiftY;
+
         const e1 = this.sampleIntNoise(elevCoarse, cW, cH, x, y, 4);
         const e2 = this.sampleIntNoise(elevMid, mW, mH, x, y, 3);
         const e3 = this.sampleIntNoise(elevFine, fW, fH, x, y, 2);
-        const noiseH = (e1 * 5 + e2 * 3 + e3 * 2) >> 3; // 0..318-ish -> scale nicely
+        const noiseH = (e1 * 5 + e2 * 3 + e3 * 2) >> 3;
 
-        // Find strongest island mask contribution (pure integer elliptical falloff)
-        let bestIsland = 0;
-        for (let k = 0; k < islands.length; k++) {
-          const [ix, iy, rx, ry, peak] = islands[k];
-          const dx = x - ix;
-          const dy = y - iy;
-          // Normalized squared distance in fixed-point 0..256 (256 = at ellipse rim)
-          const normSq = (((dx * dx) << 8) / (rx * rx) + ((dy * dy) << 8) / (ry * ry)) | 0;
-          if (normSq < 340) {
-            const val = peak - ((normSq * peak) >> 8);
-            if (val > bestIsland) bestIsland = val;
+        let baseH = 0;
+        let ridgeBoost = 0;
+
+        if (this.worldStyle === WorldMapStyle.CRESCENT_CALDERA) {
+          // Ancient volcanic caldera crescent continent wrapping around a deep sheltered inland bay + 1 sentinel bay isle
+          const cx = 78;
+          const cy = 46;
+          const dx = ux - cx;
+          const dy = ((uy - cy) * 14) >> 3; // vertical aspect ratio correction
+          const dist = Math.round(Math.sqrt(dx * dx + dy * dy)) | 0; // pure integer radius from caldera center
+          // Broad crescent ring peaking around radius 38..54
+          const ringDelta = Math.abs(dist - 44);
+          let ringH = Math.max(0, 188 - ringDelta * 5);
+          // Carve the caldera sea mouth toward the East-Southeast so ocean enters the inner lagoon naturally!
+          if (dx > 16 && Math.abs(uy - (cy + 4)) < 17) {
+            const mouthCut = (17 - Math.abs(uy - (cy + 4))) * 11;
+            ringH = Math.max(0, ringH - mouthCut);
+          }
+          // Inner volcanic sanctuary islet offset slightly inside the bay
+          const idx2 = ux - (cx - 4);
+          const idy2 = uy - (cy - 1);
+          const isleSq = idx2 * idx2 + ((idy2 * idy2 * 12) >> 3);
+          const isleH = isleSq < 280 ? 156 - ((isleSq * 156) / 280 | 0) : 0;
+          baseH = Math.max(ringH, isleH);
+          // Continuous curved volcanic mountain rim along the outer western/northern/southern arc!
+          const rimDist = Math.abs(dist - 49);
+          if (dx < 24 && rimDist < 8) {
+            ridgeBoost = (8 - rimDist) * 10;
+          }
+        } else if (this.worldStyle === WorldMapStyle.FJORD_PENINSULA) {
+          // One grand sculpted continent carved by 3 deep glacial fjords & hammerhead peninsulas + 1 rugged isle
+          const c1 = segDistSq(ux, uy, 28, 26, 76, 44);
+          const c2 = segDistSq(ux, uy, 76, 44, 126, 30);
+          const c3 = segDistSq(ux, uy, 68, 46, 118, 68);
+          const c4 = segDistSq(ux, uy, 32, 64, 72, 52);
+          const minSpineSq = Math.min(c1, c2, c3, c4);
+          const spineDist = Math.round(Math.sqrt(minSpineSq)) | 0;
+          baseH = Math.max(0, 194 - spineDist * 5);
+
+          // Deep glacial fjord channels slicing inland (physically eroded U-valleys!)
+          const f1 = segDistSq(ux, uy, 80, 2, 74, 34);
+          const f2 = segDistSq(ux, uy, 14, 46, 56, 45);
+          const f3 = segDistSq(ux, uy, 90, 88, 92, 56);
+          const fDist = Math.round(Math.sqrt(Math.min(f1, f2, f3))) | 0;
+          if (fDist < 12) {
+            baseH -= (12 - fDist) * 14;
+          }
+
+          // One distinct rugged offshore island in the northeast/southeast bay
+          const ox = ux - 134;
+          const oy = uy - 64;
+          const offSq = ox * ox + ((oy * oy * 11) >> 3);
+          const offH = offSq < 360 ? 162 - ((offSq * 162) / 360 | 0) : 0;
+          baseH = Math.max(baseH, offH);
+
+          // Continuous highland watersheds running down the peninsula spines
+          if (spineDist < 7 && fDist >= 10) {
+            ridgeBoost = (7 - spineDist) * 11;
+          }
+        } else if (this.worldStyle === WorldMapStyle.TWIN_BRIDGE) {
+          // Two contrasting large sculpted continents nearly kissing across a narrow winding strait & land-shoal
+          const westA = segDistSq(ux, uy, 30, 24, 52, 46);
+          const westB = segDistSq(ux, uy, 52, 46, 34, 68);
+          const westD = Math.round(Math.sqrt(Math.min(westA, westB))) | 0;
+          const westH = Math.max(0, 192 - westD * 5);
+
+          const eastA = segDistSq(ux, uy, 126, 22, 108, 48);
+          const eastB = segDistSq(ux, uy, 108, 48, 128, 68);
+          const eastD = Math.round(Math.sqrt(Math.min(eastA, eastB))) | 0;
+          const eastH = Math.max(0, 194 - eastD * 5);
+
+          // Narrow stepping-stone volcanic shoal / bridgeable strait across the central channel
+          const bridgeSq = segDistSq(ux, uy, 56, 46, 104, 46);
+          const bridgeD = Math.round(Math.sqrt(bridgeSq)) | 0;
+          const shoalH = bridgeD < 11 ? 118 - bridgeD * 6 : 0;
+
+          baseH = Math.max(westH, eastH, shoalH);
+
+          // Towering twin coastal cordilleras on each continent's backbone
+          const mWest = Math.round(Math.sqrt(segDistSq(ux, uy, 24, 24, 38, 66))) | 0;
+          const mEast = Math.round(Math.sqrt(segDistSq(ux, uy, 132, 24, 122, 68))) | 0;
+          const minCord = Math.min(mWest, mEast);
+          if (minCord < 7) {
+            ridgeBoost = (7 - minCord) * 12;
+          }
+        } else {
+          // TECTONIC_SPINE: Dramatic S-shaped dragon-back continent split by a continuous mountain cordillera + 1 isle
+          const s1 = segDistSq(ux, uy, 24, 64, 58, 46);
+          const s2 = segDistSq(ux, uy, 58, 46, 98, 42);
+          const s3 = segDistSq(ux, uy, 98, 42, 134, 26);
+          const s4 = segDistSq(ux, uy, 68, 52, 92, 68);
+          const mainD = Math.round(Math.sqrt(Math.min(s1, s2, s3, s4))) | 0;
+          baseH = Math.max(0, 196 - mainD * 4);
+
+          // One distinct coastal twin-peak island south-east of the dragon's head
+          const ix = ux - 130;
+          const iy = uy - 66;
+          const iSq = ix * ix + ((iy * iy * 12) >> 3);
+          const iH = iSq < 340 ? 168 - ((iSq * 168) / 340 | 0) : 0;
+          baseH = Math.max(baseH, iH);
+
+          // Massive unbroken S-curve tectonic mountain spine with 2 natural mountain passes!
+          const spineCordD = Math.round(Math.sqrt(Math.min(s1, s2, s3))) | 0;
+          const pass1 = Math.abs(ux - 56) + Math.abs(uy - 47);
+          const pass2 = Math.abs(ux - 102) + Math.abs(uy - 41);
+          const inPass = pass1 < 7 || pass2 < 7;
+          if (spineCordD < 8 && !inPass) {
+            ridgeBoost = (8 - spineCordD) * 11;
           }
         }
 
-        const borderWater = x <= 1 || x >= GRID_W - 2 || y <= 1 || y >= GRID_H - 2 ? 180 : 0;
-        const h = bestIsland + ((noiseH * 104) >> 8) - 18 - borderWater;
+        // Smooth ocean framing near outer map border
+        const edgeDist = Math.min(x, GRID_W - 1 - x, y, GRID_H - 1 - y);
+        const borderDrop = edgeDist < 7 ? (7 - edgeDist) * 28 : 0;
 
+        // Rain-shadow physics: west side of mountain ridges receives slightly higher moisture
         const m1 = this.sampleIntNoise(moistCoarse, cW, cH, x, y, 4);
         const m2 = this.sampleIntNoise(moistMid, mW, mH, x, y, 3);
-        const moist = (m1 * 5 + m2 * 3) >> 3;
+        const rawMoist = (m1 * 5 + m2 * 3) >> 3;
+        const windwardBonus = x < (GRID_W >> 1) ? 14 : -8;
 
-        let terr: Terrain;
-        let elevTier: number;
-        if (h < 76) {
-          terr = Terrain.DEEP_WATER;
-          elevTier = 0;
-        } else if (h < 98) {
-          terr = Terrain.SHALLOW_WATER;
-          elevTier = 1;
-        } else if (h < 110) {
-          terr = Terrain.SAND;
-          elevTier = 2;
-        } else if (h < 146) {
-          terr = moist > 142 ? Terrain.FERTILE : Terrain.GRASS;
-          elevTier = 3;
-        } else if (h < 176) {
-          terr = moist > 168 ? Terrain.FERTILE : Terrain.GRASS;
-          elevTier = 4; // Upland terrace / rolling hills
-        } else if (h < 204) {
-          terr = Terrain.GRASS;
-          elevTier = 5; // Highland plateau
-        } else if (h < 224) {
-          terr = Terrain.ROCK;
-          elevTier = 6; // Mountain crag
-        } else {
-          terr = Terrain.ROCK;
-          elevTier = 7; // Alpine snow peak!
+        heightMap[idx] = baseH + ridgeBoost + ((noiseH * 88) >> 8) - 26 - borderDrop;
+        moistMap[idx] = clampInt(rawMoist + windwardBonus, 0, 255);
+        m1Map[idx] = m1;
+      }
+    }
+
+    // PASS 1: Classify initial terrain & 8-tier elevation
+    for (let i = 0; i < GRID_CELLS; i++) {
+      const h = heightMap[i];
+      const moist = moistMap[i];
+      let terr: Terrain;
+      let elevTier: number;
+      if (h < 82) {
+        terr = Terrain.DEEP_WATER;
+        elevTier = 0;
+      } else if (h < 104) {
+        terr = Terrain.SHALLOW_WATER;
+        elevTier = 1;
+      } else if (h < 116) {
+        terr = Terrain.SAND;
+        elevTier = 2;
+      } else if (h < 150) {
+        terr = moist > 142 ? Terrain.FERTILE : Terrain.GRASS;
+        elevTier = 3;
+      } else if (h < 186) {
+        terr = moist > 168 ? Terrain.FERTILE : Terrain.GRASS;
+        elevTier = 4;
+      } else if (h < 216) {
+        terr = Terrain.GRASS;
+        elevTier = 5;
+      } else if (h < 252) {
+        terr = Terrain.ROCK;
+        elevTier = 6;
+      } else {
+        terr = Terrain.ROCK;
+        elevTier = 7;
+      }
+      this.terrain[i] = terr;
+      this.elevation[i] = elevTier;
+    }
+
+    // PASS 2: Pure-integer geological cellular smoothing
+    // (a) Remove tiny 1-2 tile stray land flecks in the ocean so coastlines are bold & cohesive
+    const terrCopy = new Uint8Array(this.terrain);
+    for (let y = 2; y < GRID_H - 2; y++) {
+      for (let x = 2; x < GRID_W - 2; x++) {
+        const idx = y * GRID_W + x;
+        let landN8 = 0;
+        for (let oy = -1; oy <= 1; oy++) {
+          for (let ox = -1; ox <= 1; ox++) {
+            if (ox === 0 && oy === 0) continue;
+            if (terrCopy[(y + oy) * GRID_W + (x + ox)] >= Terrain.SAND) landN8++;
+          }
         }
-
-        this.terrain[idx] = terr;
-        this.elevation[idx] = elevTier;
-
-        // Diverse flora & mineral placement (4 distinct species + varied initial ages!)
-        const roll = this.lfsr.nextBits(8);
-        if (terr === Terrain.GRASS || terr === Terrain.FERTILE) {
-          const treeCutoff = terr === Terrain.FERTILE ? 46 : moist > 95 ? 82 : 52;
-          if (roll < treeCutoff) {
-            this.resourceType[idx] = ResourceType.TREE;
-            // Seed a rich natural mix of saplings, mature, ancient giants & rare shedding trees!
-            const stageRoll = this.lfsr.nextBits(4);
-            if (stageRoll < 2) {
-              this.resourceAmt[idx] = 3 + (roll & 1); // Sapling
-              this.treeAge[idx] = 20 + this.lfsr.nextRange(80);
-            } else if (stageRoll < 10) {
-              this.resourceAmt[idx] = 7 + (roll & 5); // Mature
-              this.treeAge[idx] = 240 + this.lfsr.nextRange(680);
-            } else if (stageRoll < 15) {
-              this.resourceAmt[idx] = 11 + (roll & 3); // Ancient Giant Tree!
-              this.treeAge[idx] = 1120 + this.lfsr.nextRange(480);
-            } else {
-              this.resourceAmt[idx] = 8; // Autumn Shedding Tree
-              this.treeAge[idx] = 1780 + this.lfsr.nextRange(200);
-            }
-            this.treeSpecies[idx] = this.pickNaturalTreeSpecies(elevTier, moist, m1, roll);
-          } else if (roll >= (terr === Terrain.FERTILE ? 202 : 230)) {
-            this.resourceType[idx] = ResourceType.BERRY;
-            this.resourceAmt[idx] = 8 + (roll & 7);
-          }
-        } else if (terr === Terrain.ROCK) {
-          if (elevTier === 6 && roll < 96) {
-            this.resourceType[idx] = ResourceType.ORE;
-            this.resourceAmt[idx] = 10 + (roll & 5);
-          }
+        if (terrCopy[idx] >= Terrain.SAND && landN8 <= 2) {
+          this.terrain[idx] = Terrain.SHALLOW_WATER;
+          this.elevation[idx] = 1;
+        } else if (terrCopy[idx] <= Terrain.SHALLOW_WATER && landN8 >= 6) {
+          this.terrain[idx] = Terrain.SAND;
+          this.elevation[idx] = 2;
         }
       }
     }
 
-    // Smooth coastal shallow-water band around every island
+    // (b) Mountain Cordillera Merging: bridge 1-tile rock gaps & erode isolated single-tile rock spikes!
+    const rockMask = new Uint8Array(GRID_CELLS);
+    for (let i = 0; i < GRID_CELLS; i++) {
+      rockMask[i] = this.terrain[i] === Terrain.ROCK ? 1 : 0;
+    }
+    // Morphological closing on mountain ridges (fills 1-tile notches between adjacent rocks!)
+    for (let y = 2; y < GRID_H - 2; y++) {
+      for (let x = 2; x < GRID_W - 2; x++) {
+        const idx = y * GRID_W + x;
+        if (rockMask[idx] === 1 || this.terrain[idx] <= Terrain.SHALLOW_WATER) continue;
+        const rn = rockMask[idx - GRID_W];
+        const rs = rockMask[idx + GRID_W];
+        const rw = rockMask[idx - 1];
+        const re = rockMask[idx + 1];
+        const orthSum = rn + rs + rw + re;
+        if (orthSum >= 3 || (rn === 1 && rs === 1) || (rw === 1 && re === 1)) {
+          this.terrain[idx] = Terrain.ROCK;
+          this.elevation[idx] = 6;
+        }
+      }
+    }
+    // Re-snapshot and erode lone/spike rocks (< 2 orthogonal rock neighbors -> smooth to highland plateau H5)
+    // Two passes ensure thin 2-tile whiskers also collapse cleanly into solid merged cordilleras!
+    for (let pass = 0; pass < 2; pass++) {
+      for (let i = 0; i < GRID_CELLS; i++) {
+        rockMask[i] = this.terrain[i] === Terrain.ROCK ? 1 : 0;
+      }
+      for (let y = 2; y < GRID_H - 2; y++) {
+        for (let x = 2; x < GRID_W - 2; x++) {
+          const idx = y * GRID_W + x;
+          if (rockMask[idx] === 0) continue;
+          const orthSum =
+            rockMask[idx - GRID_W] +
+            rockMask[idx + GRID_W] +
+            rockMask[idx - 1] +
+            rockMask[idx + 1];
+          if (orthSum < 2) {
+            this.terrain[idx] = Terrain.GRASS;
+            this.elevation[idx] = 5;
+          }
+        }
+      }
+    }
+    // Promote ONLY the true alpine peak spines (surrounded by rock on all 4 sides AND highest elevation)
+    // to Snow Ridges (elev 7), keeping 70-85% of the massif as steep layered rocky cliffs (elev 6)!
+    for (let i = 0; i < GRID_CELLS; i++) {
+      rockMask[i] = this.terrain[i] === Terrain.ROCK ? 1 : 0;
+    }
+    for (let y = 2; y < GRID_H - 2; y++) {
+      for (let x = 2; x < GRID_W - 2; x++) {
+        const idx = y * GRID_W + x;
+        const orthSum =
+          rockMask[idx - GRID_W] +
+          rockMask[idx + GRID_W] +
+          rockMask[idx - 1] +
+          rockMask[idx + 1];
+        if (rockMask[idx] === 1) {
+          if (orthSum === 4 && heightMap[idx] >= 244) {
+            this.elevation[idx] = 7; // Crisp high alpine snow spine!
+          } else {
+            this.elevation[idx] = 6; // Steep rugged rocky cliff massif
+          }
+        } else if (this.terrain[idx] >= Terrain.GRASS && orthSum >= 1) {
+          if (this.elevation[idx] < 5) this.elevation[idx] = 5; // Foothill shelf right beside cliffs
+        }
+      }
+    }
+
+    // PASS 3: Smooth coastal shallow-water shelf around all landmasses
     for (let y = 1; y < GRID_H - 1; y++) {
       for (let x = 1; x < GRID_W - 1; x++) {
         const idx = y * GRID_W + x;
@@ -996,7 +1205,45 @@ export class SimWorld {
       }
     }
 
-    // Place the monumental Sacred World Tree on a scenic central highland sanctuary!
+    // PASS 4: Diverse flora & exposed mountain-face ore seams
+    for (let idx = 0; idx < GRID_CELLS; idx++) {
+      const terr = this.terrain[idx] as Terrain;
+      const elevTier = this.elevation[idx];
+      const moist = moistMap[idx];
+      const m1 = m1Map[idx];
+      const roll = this.lfsr.nextBits(8);
+
+      if (terr === Terrain.GRASS || terr === Terrain.FERTILE) {
+        const treeCutoff = terr === Terrain.FERTILE ? 46 : moist > 95 ? 82 : 52;
+        if (roll < treeCutoff) {
+          this.resourceType[idx] = ResourceType.TREE;
+          const stageRoll = this.lfsr.nextBits(4);
+          if (stageRoll < 2) {
+            this.resourceAmt[idx] = 3 + (roll & 1);
+            this.treeAge[idx] = 20 + this.lfsr.nextRange(80);
+          } else if (stageRoll < 10) {
+            this.resourceAmt[idx] = 7 + (roll & 5);
+            this.treeAge[idx] = 240 + this.lfsr.nextRange(680);
+          } else if (stageRoll < 15) {
+            this.resourceAmt[idx] = 11 + (roll & 3);
+            this.treeAge[idx] = 1120 + this.lfsr.nextRange(480);
+          } else {
+            this.resourceAmt[idx] = 8;
+            this.treeAge[idx] = 1780 + this.lfsr.nextRange(200);
+          }
+          this.treeSpecies[idx] = this.pickNaturalTreeSpecies(elevTier, moist, m1, roll);
+        } else if (roll >= (terr === Terrain.FERTILE ? 202 : 230)) {
+          this.resourceType[idx] = ResourceType.BERRY;
+          this.resourceAmt[idx] = 8 + (roll & 7);
+        }
+      } else if (terr === Terrain.ROCK && elevTier === 6 && roll < 52) {
+        // Gleaming mineral seams embedded along lower cliff faces
+        this.resourceType[idx] = ResourceType.ORE;
+        this.resourceAmt[idx] = 10 + (roll & 5);
+      }
+    }
+
+    // Place the living, growing Sacred World Tree on a scenic sanctuary clearing!
     this.placeWorldTree();
   }
 
@@ -1031,16 +1278,19 @@ export class SimWorld {
         if (t !== Terrain.GRASS && t !== Terrain.FERTILE) continue;
         const el = this.elevation[idx];
         let clearLand = 0;
-        for (let oy = -2; oy <= 2; oy++) {
-          for (let ox = -2; ox <= 2; ox++) {
+        let nearRock = 0;
+        for (let oy = -3; oy <= 3; oy++) {
+          for (let ox = -3; ox <= 3; ox++) {
             const nt = this.terrain[(y + oy) * GRID_W + (x + ox)] as Terrain;
             if (isWalkableTerrain(nt)) clearLand++;
+            else if (nt === Terrain.ROCK) nearRock++;
           }
         }
-        if (clearLand < 18) continue;
+        if (clearLand < 30) continue;
         const dx = x - (GRID_W >> 1);
         const dy = y - (GRID_H >> 1);
-        const score = el * 32 + clearLand * 4 - ((dx * dx + dy * dy) >> 3);
+        // Prefer scenic open sanctuaries near the continent's heart, gently framed by mountains
+        const score = el * 20 + clearLand * 5 + Math.min(nearRock, 8) * 3 - ((dx * dx + dy * dy) >> 3);
         if (score > bestScore) {
           bestScore = score;
           bestX = x;
@@ -1051,6 +1301,8 @@ export class SimWorld {
 
     this.worldTreeX = bestX;
     this.worldTreeY = bestY;
+    this.worldTreeVitality = SIM_RULES.worldTreeInitialVitality;
+    this.worldTreeStage = this.computeWorldTreeStage(this.worldTreeVitality);
     const center = bestY * GRID_W + bestX;
     this.terrain[center] = Terrain.FERTILE;
     if (this.elevation[center] < 4) this.elevation[center] = 4;
@@ -1058,7 +1310,7 @@ export class SimWorld {
     this.resourceAmt[center] = 15;
     this.building[center] = BuildingType.NONE;
 
-    // Ring the World Tree with fertile soil and a few sacred Blossom / Maple guardian trees
+    // Ring the World Tree with fertile soil and open pilgrimage clearing + sacred guardian blossoms
     for (let oy = -2; oy <= 2; oy++) {
       for (let ox = -2; ox <= 2; ox++) {
         if (ox === 0 && oy === 0) continue;
@@ -1078,6 +1330,36 @@ export class SimWorld {
         }
       }
     }
+
+    // Ensure clearing the 3x3 sanctuary did not leave any orphaned single-tile rock spike nearby
+    for (let oy = -3; oy <= 3; oy++) {
+      for (let ox = -3; ox <= 3; ox++) {
+        const nx = clampInt(bestX + ox, 1, GRID_W - 2);
+        const ny = clampInt(bestY + oy, 1, GRID_H - 2);
+        const ni = ny * GRID_W + nx;
+        if (this.terrain[ni] !== Terrain.ROCK) continue;
+        let rn = 0;
+        if (this.terrain[ni - 1] === Terrain.ROCK) rn++;
+        if (this.terrain[ni + 1] === Terrain.ROCK) rn++;
+        if (this.terrain[ni - GRID_W] === Terrain.ROCK) rn++;
+        if (this.terrain[ni + GRID_W] === Terrain.ROCK) rn++;
+        if (rn < 2) {
+          this.terrain[ni] = Terrain.GRASS;
+          this.elevation[ni] = 5;
+          if (this.resourceType[ni] === ResourceType.ORE) {
+            this.resourceType[ni] = ResourceType.NONE;
+            this.resourceAmt[ni] = 0;
+          }
+        }
+      }
+    }
+  }
+
+  public computeWorldTreeStage(vitality: number): number {
+    for (let s = WORLD_TREE_STAGE_THRESHOLDS.length - 1; s >= 0; s--) {
+      if (vitality >= WORLD_TREE_STAGE_THRESHOLDS[s]) return s;
+    }
+    return 0;
   }
 
   /** Initialize 8x5 regional localized weather zones with spatial gradients */
@@ -1174,7 +1456,16 @@ export class SimWorld {
     this.tribeNames[slot] = `${TRIBE_PREFIXES[pIdx]}${TRIBE_SUFFIXES[sIdx]}`;
     this.tribeNamesEn[slot] = `${TRIBE_PREFIXES_EN[pIdx]} ${TRIBE_SUFFIXES_EN[sIdx]}`;
     this.tribeLangNames[slot] = LANGUAGE_NAMES[lIdx];
-    this.tribeTrait[slot] = ((slot - 1 + this.lfsr.nextRange(6)) % 6) as CivTrait;
+    const trait = ((slot - 1 + this.lfsr.nextRange(6)) % 6) as CivTrait;
+    this.tribeTrait[slot] = trait;
+    // Seed rich ideological diversity toward the World Tree: Agrarian/Nomad lean devout, Architect/Vanguard/Forestry lean utilitarian/greedy
+    const traitBase =
+      trait === CivTrait.AGRARIAN || trait === CivTrait.NOMAD
+        ? 18
+        : trait === CivTrait.ARCHITECT || trait === CivTrait.VANGUARD || trait === CivTrait.FORESTRY
+          ? -16
+          : 4;
+    this.tribeTreeAttitude[slot] = clampInt(traitBase + this.lfsr.nextRange(25) - 12, -80, 80);
     this.tribeActive[slot] = 1;
   }
 
@@ -1587,7 +1878,11 @@ export class SimWorld {
       this.updateTerritory();
     }
 
-    // 5. Update all NPCs, animals, sailboats & particles across the full 160x90 world
+    // 4b. Living Sacred World Tree heartbeat (life siphon, continental blessing & wrath retribution)
+    if ((this.tick % SIM_RULES.worldTreePulseInterval) === 0) {
+      this.updateWorldTree();
+    }
+
     // 5. Update all NPCs, animals, sailboats, particles & macro world events across the 160x90 world
     this.updateNpcs();
     this.updateAnimals();
@@ -1597,6 +1892,246 @@ export class SimWorld {
 
     // 6. Recompute counters
     this.recomputeCounts();
+  }
+
+  /**
+   * Absorb lingering life essence from nearby dying NPCs, wildlife, or ancient trees
+   * into the Sacred World Tree, fueling its growth across 5 visible stages!
+   */
+  public absorbLifeIntoWorldTree(tx: number, ty: number, amount: number, isHuman: boolean): void {
+    if (this.worldTreeX <= 0 || this.worldTreeY <= 0 || amount <= 0) return;
+    const aura = WORLD_TREE_AURA_RADIUS[this.worldTreeStage] + 10;
+    const dx = this.worldTreeX - tx;
+    const dy = this.worldTreeY - ty;
+    if (Math.abs(dx) > aura || Math.abs(dy) > aura) return;
+
+    const prevStage = this.worldTreeStage;
+    this.worldTreeVitality = clampInt(
+      this.worldTreeVitality + amount,
+      0,
+      SIM_RULES.worldTreeMaxVitality
+    );
+    this.worldTreeAbsorbed += amount;
+    this.worldTreeStage = this.computeWorldTreeStage(this.worldTreeVitality);
+
+    // Emit emerald/gold soul-mote flowing toward the World Tree!
+    const vx = dx > 0 ? 1 : dx < 0 ? -1 : 0;
+    const vy = dy > 0 ? 1 : dy < 0 ? -1 : 0;
+    this.spawnParticle(tx * 8 + 4, ty * 8 + 2, vx, vy, 12, isHuman ? 22 : 14);
+    this.spawnParticle(this.worldTreeX * 8 + 4, this.worldTreeY * 8 - 4, 0, -1, 8, 29);
+
+    if (this.worldTreeStage > prevStage) {
+      this.announceWorldTreeStageChange(prevStage, this.worldTreeStage);
+    }
+  }
+
+  private announceWorldTreeStageChange(prevStage: number, nextStage: number): void {
+    const zhName = WORLD_TREE_STAGE_NAMES_ZH[nextStage] ?? '圣树';
+    const enName = WORLD_TREE_STAGE_NAMES_EN[nextStage] ?? 'SACRED TREE';
+    const aura = WORLD_TREE_AURA_RADIUS[nextStage] ?? 30;
+    if (nextStage > prevStage) {
+      for (let k = 0; k < 6; k++) {
+        this.spawnParticle(
+          this.worldTreeX * 8 + this.lfsr.nextRange(17) - 4,
+          this.worldTreeY * 8 - 6 + this.lfsr.nextRange(10),
+          this.lfsr.nextBits(1) ? 1 : -1,
+          -1,
+          14,
+          (k & 1) === 0 ? 22 : 14
+        );
+      }
+      this.pushChronicle(
+        'world_tree',
+        0,
+        this.worldTreeX,
+        this.worldTreeY,
+        `世界树进阶：圣木汲取万物生息，成长为 Lv.${nextStage}「${zhName}」，生机灵域扩至 ${aura} 格！`,
+        true,
+        `WORLD TREE EVOLVED TO LV.${nextStage} ${enName} (AURA ${aura})!`,
+        true
+      );
+    } else if (nextStage < prevStage) {
+      this.pushChronicle(
+        'world_tree',
+        this.lastExploitTribe,
+        this.worldTreeX,
+        this.worldTreeY,
+        `圣木凋零：因连番盗采金汁，世界树生机受挫退回 Lv.${nextStage}「${zhName}」！`,
+        true,
+        `WORLD TREE WITHERED TO LV.${nextStage} ${enName} FROM EXPLOITATION!`,
+        true
+      );
+    }
+  }
+
+  /**
+   * Living Sacred World Tree Pulse (pure integer + LFSR):
+   *  1. Gentle root life-siphon from creatures lingering near its roots (visible emerald/gold motes).
+   *  2. Expanding continental vitality blessing (fertile soil, sacred blossoms, crop boost, drought-breaking rain).
+   *  3. World Tree Retribution when greedy exploitation pushes worldTreeWrath >= 55.
+   */
+  private updateWorldTree(): void {
+    if (this.worldTreeX <= 0 || this.worldTreeY <= 0) return;
+    const wx = this.worldTreeX;
+    const wy = this.worldTreeY;
+    const prevStage = this.worldTreeStage;
+    const aura = WORLD_TREE_AURA_RADIUS[this.worldTreeStage];
+
+    // 1. Calm wrath gradually when undisturbed
+    if (this.worldTreeWrath > 0 && this.tick - this.lastExploitTick > 48) {
+      this.worldTreeWrath = this.worldTreeWrath > 2 ? this.worldTreeWrath - 2 : 0;
+    }
+
+    // 2. Gentle photosynthesis + shrine resonance + root life-siphon from nearby creatures
+    const passiveGain = 1 + (this.totalShrines > 0 ? Math.min(3, this.totalShrines) : 0);
+    this.worldTreeVitality = clampInt(
+      this.worldTreeVitality + passiveGain,
+      0,
+      SIM_RULES.worldTreeMaxVitality
+    );
+
+    // Siphon a small wisp of vitality from nearby wild animals or greedy/aging trespassers inside 8-tile root zone
+    let siphoned = 0;
+    for (let aid = 0; aid < MAX_ANIMALS && siphoned < 2; aid++) {
+      if (this.animAlive[aid] === 0) continue;
+      const sp = this.animSpecies[aid] as AnimalSpecies;
+      if (sp === AnimalSpecies.FISH) continue;
+      const ax = this.animX[aid] >> FP_SHIFT;
+      const ay = this.animY[aid] >> FP_SHIFT;
+      if (Math.abs(ax - wx) <= 8 && Math.abs(ay - wy) <= 8 && this.lfsr.nextBits(2) === 0) {
+        if (this.animHp[aid] <= 4) {
+          this.animAlive[aid] = 0;
+          this.absorbLifeIntoWorldTree(ax, ay, 8, false);
+        } else {
+          this.animHp[aid] -= 3;
+          this.worldTreeVitality = clampInt(this.worldTreeVitality + 4, 0, SIM_RULES.worldTreeMaxVitality);
+          this.worldTreeAbsorbed += 4;
+          const vx = wx > ax ? 1 : wx < ax ? -1 : 0;
+          const vy = wy > ay ? 1 : wy < ay ? -1 : 0;
+          this.spawnParticle(ax * 8 + 4, ay * 8 + 2, vx, vy, 10, 14);
+        }
+        siphoned++;
+      }
+    }
+
+    // 3. Continental Vitality Blessing inside expanding aura radius
+    const blessingSamples = 2 + this.worldTreeStage * 2;
+    for (let s = 0; s < blessingSamples; s++) {
+      const rx = clampInt(wx + this.lfsr.nextRange(aura * 2 + 1) - aura, 2, GRID_W - 3);
+      const ry = clampInt(wy + this.lfsr.nextRange(aura * 2 + 1) - aura, 2, GRID_H - 3);
+      const cell = ry * GRID_W + rx;
+      const t = this.terrain[cell] as Terrain;
+      const b = this.building[cell] as BuildingType;
+
+      if (b === BuildingType.FARM && this.farmGrowth[cell] < 14) {
+        this.farmGrowth[cell] = Math.min(14, this.farmGrowth[cell] + 2);
+      } else if (t === Terrain.GRASS && b === BuildingType.NONE && this.lfsr.nextBits(2) === 0) {
+        this.terrain[cell] = Terrain.FERTILE;
+      } else if (
+        (t === Terrain.GRASS || t === Terrain.FERTILE) &&
+        b === BuildingType.NONE &&
+        this.resourceType[cell] === ResourceType.NONE &&
+        this.lfsr.nextBits(3) === 0
+      ) {
+        if (this.lfsr.nextBits(2) === 0) {
+          this.resourceType[cell] = ResourceType.BERRY;
+          this.resourceAmt[cell] = 8;
+        } else {
+          this.resourceType[cell] = ResourceType.TREE;
+          this.resourceAmt[cell] = 4;
+          this.treeAge[cell] = 10;
+          this.treeSpecies[cell] =
+            this.lfsr.nextBits(1) === 0 ? TreeSpecies.BLOSSOM : TreeSpecies.OAK;
+        }
+      }
+    }
+
+    // At Stage 3 & Stage 4, World Tree canopy transpiration actively breaks local droughts!
+    if (this.worldTreeStage >= 3) {
+      const wz = tileToWeatherIdx(wx, wy);
+      if (this.weatherGrid[wz] === WeatherType.DROUGHT) {
+        this.weatherMoisture[wz] = 175;
+        this.weatherGrid[wz] = WeatherType.RAIN;
+      }
+    }
+
+    // Emit glowing canopy pollen (crimson sparks if wrathful, emerald-gold if serene!)
+    const pollenCount = 1 + (this.worldTreeStage >> 1);
+    for (let p = 0; p < pollenCount; p++) {
+      const col =
+        this.worldTreeWrath >= 45
+          ? (p & 1) === 0
+            ? 24
+            : 26
+          : (p & 1) === 0
+            ? 22
+            : 14;
+      this.spawnParticle(
+        wx * 8 + this.lfsr.nextRange(15) - 3,
+        wy * 8 - 4 - this.worldTreeStage * 3 + this.lfsr.nextRange(8),
+        this.lfsr.nextBits(1) ? 1 : -1,
+        1,
+        10,
+        col
+      );
+    }
+
+    // 4. World Tree Retribution (神木反噬) when greedy exploitation enrages it!
+    if (this.worldTreeWrath >= 55) {
+      let punished = 0;
+      for (let id = 0; id < MAX_NPCS && punished < 4; id++) {
+        if (this.npcAlive[id] === 0) continue;
+        const ntx = this.npcX[id] >> FP_SHIFT;
+        const nty = this.npcY[id] >> FP_SHIFT;
+        if (Math.abs(ntx - wx) > 12 || Math.abs(nty - wy) > 12) continue;
+        const nTribe = this.npcTribe[id] as TribeId;
+        const isGreedyTarget =
+          this.npcState[id] === NpcState.EXPLOIT ||
+          nTribe === this.lastExploitTribe ||
+          this.tribeTreeAttitude[nTribe] <= -20;
+        if (!isGreedyTarget) continue;
+
+        const dmg = 14 + this.worldTreeStage * 3;
+        this.npcFlash[id] = 6;
+        const vx = wx > ntx ? 1 : wx < ntx ? -1 : 0;
+        const vy = wy > nty ? 1 : wy < nty ? -1 : 0;
+        this.spawnParticle(ntx * 8 + 4, nty * 8 + 2, vx, vy, 10, 24);
+        if (this.npcHp[id] <= dmg) {
+          this.killNpc(id);
+        } else {
+          this.npcHp[id] -= dmg;
+          this.worldTreeVitality = clampInt(this.worldTreeVitality + 6, 0, SIM_RULES.worldTreeMaxVitality);
+          this.worldTreeAbsorbed += 6;
+        }
+        punished++;
+      }
+
+      // Summon a forest guardian wolf near the roots when wrath spikes high!
+      if (this.worldTreeWrath >= 72 && this.wolfCount < 32 && this.lfsr.nextBits(2) === 0) {
+        const sx = clampInt(wx + this.lfsr.nextRange(5) - 2, 2, GRID_W - 3);
+        const sy = clampInt(wy + this.lfsr.nextRange(5) - 2, 2, GRID_H - 3);
+        if (this.isTileWalkable(sy * GRID_W + sx)) {
+          this.spawnAnimal(AnimalSpecies.WOLF, 0, sx * FP_ONE_TILE + 8, sy * FP_ONE_TILE + 8);
+          this.pushChronicle(
+            'world_tree',
+            this.lastExploitTribe,
+            wx,
+            wy,
+            `神木反噬：世界树因盗采震怒，汲取冒犯者生机并召来林狼护卫圣境！`,
+            true,
+            `WORLD TREE WRATH: LIFE SIPHON & GUARDIAN WOLF UNLEASHED!`,
+            true
+          );
+        }
+      }
+      this.worldTreeWrath = Math.max(0, this.worldTreeWrath - 6);
+    }
+
+    // 5. Detect stage transition
+    this.worldTreeStage = this.computeWorldTreeStage(this.worldTreeVitality);
+    if (this.worldTreeStage !== prevStage) {
+      this.announceWorldTreeStageChange(prevStage, this.worldTreeStage);
+    }
   }
 
   /**
@@ -2251,6 +2786,15 @@ export class SimWorld {
           }
         } else if (halfTick && b === BuildingType.TOWER && own >= 1 && own <= MAX_TRIBES) {
           this.fireWatchtower(x, y, own, 3, 12);
+        } else if (halfTick && b === BuildingType.SHRINE && own >= 1 && own <= MAX_TRIBES) {
+          // Sacred Tree Shrine channels faith into the World Tree & emits golden incense sparks
+          if (this.lfsr.nextBits(3) === 0) {
+            this.spawnParticle(x * 8 + 4, y * 8 - 1, 0, -1, 8, this.lfsr.nextBits(1) ? 22 : 14);
+          }
+          if (this.lfsr.nextBits(4) === 0 && this.worldTreeVitality < SIM_RULES.worldTreeMaxVitality) {
+            this.worldTreeVitality = Math.min(SIM_RULES.worldTreeMaxVitality, this.worldTreeVitality + 2);
+            if (this.worldTreeWrath > 0) this.worldTreeWrath--;
+          }
         } else if (halfTick && b === BuildingType.CASTLE && own >= 1 && own <= MAX_TRIBES) {
           // Castles fire long-range defensive volleys & emit royal hearth embers
           this.fireWatchtower(x, y, own, SIM_RULES.castleArrowRange, 18);
@@ -2362,11 +2906,12 @@ export class SimWorld {
           const leafCol = sp === TreeSpecies.BLOSSOM ? 30 : sp === TreeSpecies.MAPLE ? 26 : 22;
           this.spawnParticle(x * 8 + 4, y * 8 - 2, 1, 1, 7, leafCol);
         }
-        // Ancient trees naturally die of old age & fall into nourishing stumps!
+        // Ancient trees naturally die of old age, releasing essence to the World Tree & enriching soil!
         if (this.treeAge[i] >= SIM_RULES.treeMaxAgeTicks && this.lfsr.nextBits(2) === 0) {
           this.resourceType[i] = ResourceType.STUMP;
           this.resourceAmt[i] = 0;
           this.treeAge[i] = 0;
+          this.absorbLifeIntoWorldTree(x, y, 6, false);
           if (t === Terrain.GRASS && this.lfsr.nextBits(2) === 0) {
             this.terrain[i] = Terrain.FERTILE;
           }
@@ -2826,9 +3371,12 @@ export class SimWorld {
       this.handleTileInteractions(id, tx, ty, cell, pIdx, tribe, role, trait, gExplore, gDiligence, gBreed, gAggro);
       if (this.npcAlive[id] === 0) continue;
 
-      // 4. Emergent FSM intent (including Home Resting, Rival Raiding & Peace Civic Celebration)
+      // 4. Emergent FSM intent (Home Rest, Celebration, World Tree Pilgrimage vs Greedy Exploitation)
       const tribeInFamine = this.tribeFoodStock[tribe] < this.tribePop[tribe];
       const hasCivicVenue = this.tribeArenas[tribe] > 0 || this.tribeTheaters[tribe] > 0;
+      const wtDist = Math.abs(tx - this.worldTreeX) + Math.abs(ty - this.worldTreeY);
+      const wtPullRange = WORLD_TREE_AURA_RADIUS[this.worldTreeStage] + 22;
+      const attitude = this.tribeTreeAttitude[tribe];
       const wantsRest =
         this.npcSick[id] > 0 ||
         this.npcHp[id] < 58 ||
@@ -2846,16 +3394,47 @@ export class SimWorld {
         (dayPhase === DayPhase.DUSK ||
           this.celestialEvent === CelestialEvent.METEOR_SHOWER ||
           (this.worldAtPeace && ((id + (this.tick >> 6)) & 7) === 0));
+      const keepWorship =
+        this.npcState[id] === NpcState.WORSHIP &&
+        this.npcEnergy[id] > 70 &&
+        this.npcHunger[id] < 135;
+      const startWorship =
+        !isChild &&
+        this.worldTreeX > 0 &&
+        this.npcHunger[id] < 115 &&
+        this.npcEnergy[id] > 110 &&
+        (attitude >= 6 || (attitude >= -4 && gAggro <= 5)) &&
+        (wtDist <= wtPullRange || role === NpcRole.EXPLORER) &&
+        ((id + (this.tick >> 7)) & 7) === 0;
+      const keepExploit =
+        this.npcState[id] === NpcState.EXPLOIT &&
+        this.npcWood[id] < 8 &&
+        this.npcEnergy[id] > 70 &&
+        this.worldTreeVitality >= 20;
+      const startExploit =
+        !isChild &&
+        this.worldTreeX > 0 &&
+        this.worldTreeVitality >= 28 &&
+        this.npcWood[id] < 6 &&
+        this.npcHunger[id] < 135 &&
+        (attitude <= -6 || (gAggro >= 10 && this.tribeWoodStock[tribe] < 18)) &&
+        (wtDist <= wtPullRange || role === NpcRole.GATHERER || role === NpcRole.EXPLORER) &&
+        ((id + (this.tick >> 7)) & 7) === 1;
 
       if (this.npcHunger[id] >= SIM_RULES.hungryThreshold) {
         this.npcState[id] = NpcState.SEEK_FOOD;
+      } else if (keepWorship && wtDist <= 4) {
+        this.npcState[id] = NpcState.WORSHIP;
       } else if (wantsRest || stillResting) {
         this.npcState[id] = NpcState.REST;
       } else if (wantsCelebrate) {
         this.npcState[id] = NpcState.CELEBRATE;
       } else if (isChild) {
         this.npcState[id] = NpcState.RETURN_HOME;
-      } else if (role === NpcRole.GUARD && this.pherDanger[pIdx] > 10) {
+      } else if (
+        role === NpcRole.GUARD &&
+        (this.pherDanger[pIdx] > 10 || (attitude >= 16 && this.worldTreeWrath >= 30))
+      ) {
         this.npcState[id] = NpcState.COMBAT;
       } else if (
         (role === NpcRole.GUARD || (gAggro >= 11 && trait === CivTrait.VANGUARD)) &&
@@ -2865,6 +3444,10 @@ export class SimWorld {
         this.npcFood[id] < 3
       ) {
         this.npcState[id] = NpcState.RAID;
+      } else if (keepWorship || startWorship) {
+        this.npcState[id] = NpcState.WORSHIP;
+      } else if (keepExploit || startExploit) {
+        this.npcState[id] = NpcState.EXPLOIT;
       } else if (this.npcWood[id] >= 5 || this.npcFood[id] >= 4) {
         if (role === NpcRole.EXPLORER && gExplore >= 9 && this.npcWood[id] >= SIM_RULES.woodCostTotem) {
           this.npcState[id] = NpcState.EXPLORE;
@@ -2936,6 +3519,7 @@ export class SimWorld {
           const dmg = trait === CivTrait.FORESTRY ? 26 : 18;
           if (this.animHp[aid] <= dmg) {
             this.animAlive[aid] = 0;
+            this.absorbLifeIntoWorldTree(tx, ty, 8, false);
             this.npcFood[id] = Math.min(12, this.npcFood[id] + 4);
             this.npcHunger[id] = Math.max(0, this.npcHunger[id] - 90);
             this.spawnParticle(tx * 8 + 4, ty * 8 + 4, 0, -1, 7, 24);
@@ -2979,6 +3563,7 @@ export class SimWorld {
         const dmg = role === NpcRole.GUARD || trait === CivTrait.VANGUARD ? 24 : 11 + (gAggro >> 2);
         if (this.animHp[aid] <= dmg) {
           this.animAlive[aid] = 0;
+          this.absorbLifeIntoWorldTree(tx, ty, 9, false);
           this.npcFood[id] = Math.min(12, this.npcFood[id] + 2);
           this.spawnParticle(tx * 8 + 4, ty * 8 + 4, 1, -1, 6, 31);
           this.pushChronicle(
@@ -3081,6 +3666,112 @@ export class SimWorld {
   ): void {
     const b = this.building[cell];
     const rt = this.resourceType[cell];
+
+    // 0. World Tree Pilgrimage (祭拜供奉) vs. Greedy Exploitation (唯利盗采金汁)
+    if (
+      this.worldTreeX > 0 &&
+      Math.abs(tx - this.worldTreeX) <= 2 &&
+      Math.abs(ty - this.worldTreeY) <= 2
+    ) {
+      const curState = this.npcState[id] as NpcState;
+      if (curState === NpcState.WORSHIP) {
+        let bonus = SIM_RULES.worldTreeWorshipVitalityGain;
+        if (this.npcFood[id] > 0) {
+          this.npcFood[id]--;
+          bonus += 4;
+        } else if (this.npcWood[id] > 0) {
+          this.npcWood[id]--;
+          bonus += 4;
+        }
+        const prevStage = this.worldTreeStage;
+        this.worldTreeVitality = clampInt(
+          this.worldTreeVitality + bonus,
+          0,
+          SIM_RULES.worldTreeMaxVitality
+        );
+        this.worldTreeWrath = this.worldTreeWrath > 10 ? this.worldTreeWrath - 10 : 0;
+        this.worldTreeOfferings++;
+        this.tribeTreeAttitude[tribe] = clampInt(this.tribeTreeAttitude[tribe] + 2, -100, 100);
+        // World Tree bestows healing, energy & sacred blessing onto the pilgrim!
+        this.npcHp[id] = SIM_RULES.maxNpcHp;
+        this.npcSick[id] = 0;
+        this.npcEnergy[id] = Math.min(255, this.npcEnergy[id] + 75);
+        this.npcState[id] = NpcState.RETURN_HOME;
+        this.spawnParticle(this.worldTreeX * 8 + 4, this.worldTreeY * 8 - 4, 0, -1, 10, 22);
+        this.spawnParticle(tx * 8 + 4, ty * 8 + 1, 0, -1, 8, 14);
+        this.worldTreeStage = this.computeWorldTreeStage(this.worldTreeVitality);
+        if (this.worldTreeStage > prevStage) {
+          this.announceWorldTreeStageChange(prevStage, this.worldTreeStage);
+        } else {
+          this.pushChronicle(
+            'world_tree',
+            tribe,
+            this.worldTreeX,
+            this.worldTreeY,
+            `圣木朝圣：${this.tribeNames[tribe]}信众在世界树下虔诚祭拜供奉，圣木生机勃发并赐福佑护！`,
+            false,
+            `PILGRIMAGE: ${this.tribeNamesEn[tribe]} WORSHIPS THE WORLD TREE (+${bonus} VITALITY).`,
+            false
+          );
+        }
+      } else if (curState === NpcState.EXPLOIT && this.worldTreeVitality >= 20) {
+        const prevStage = this.worldTreeStage;
+        this.npcWood[id] = Math.min(12, this.npcWood[id] + SIM_RULES.worldTreeExploitWoodGain);
+        this.npcFood[id] = Math.min(12, this.npcFood[id] + SIM_RULES.worldTreeExploitFoodGain);
+        this.worldTreeVitality = clampInt(
+          this.worldTreeVitality - SIM_RULES.worldTreeExploitVitalityDrain,
+          0,
+          SIM_RULES.worldTreeMaxVitality
+        );
+        this.worldTreeWrath = clampInt(this.worldTreeWrath + 22, 0, 100);
+        this.worldTreeExploits++;
+        this.lastExploitTribe = tribe;
+        this.lastExploitTick = this.tick;
+        this.tribeTreeAttitude[tribe] = clampInt(this.tribeTreeAttitude[tribe] - 3, -100, 100);
+        this.pherDanger[pIdx] = SIM_RULES.pheromoneDangerDeposit;
+        this.npcState[id] = NpcState.RETURN_HOME;
+        this.spawnParticle(this.worldTreeX * 8 + 4, this.worldTreeY * 8, 1, -1, 9, 24);
+        this.spawnParticle(tx * 8 + 4, ty * 8 + 2, -1, -1, 8, 22);
+
+        // Devout civilizations denounce greedy exploiters -> emergent Holy Guardian Rivalry!
+        for (let o = 1; o <= this.activeTribeCount; o++) {
+          if (o === tribe || this.tribeActive[o] === 0) continue;
+          if (
+            this.tribeTreeAttitude[o] >= 18 &&
+            this.getDiplomacy(o as TribeId, tribe) !== DiplomacyState.RIVAL
+          ) {
+            this.setDiplomacy(o as TribeId, tribe, DiplomacyState.RIVAL);
+            this.pushChronicle(
+              'conflict',
+              o as TribeId,
+              this.worldTreeX,
+              this.worldTreeY,
+              `护树圣战：虔诚的${this.tribeNames[o]}痛斥${this.tribeNames[tribe]}唯利盗采世界树，两国反目成仇！`,
+              true,
+              `SACRED FEUD: ${this.tribeNamesEn[o]} DENOUNCES ${this.tribeNamesEn[tribe]} FOR EXPLOITING WORLD TREE!`,
+              true
+            );
+            break;
+          }
+        }
+
+        this.worldTreeStage = this.computeWorldTreeStage(this.worldTreeVitality);
+        if (this.worldTreeStage < prevStage) {
+          this.announceWorldTreeStageChange(prevStage, this.worldTreeStage);
+        } else {
+          this.pushChronicle(
+            'world_tree',
+            tribe,
+            this.worldTreeX,
+            this.worldTreeY,
+            `唯利盗采：${this.tribeNames[tribe]}贪利者斫伐世界树攫取金汁木料，引动圣木震怒(${this.worldTreeWrath})！`,
+            false,
+            `EXPLOIT: ${this.tribeNamesEn[tribe]} HARVESTED GOLDEN SAP FROM WORLD TREE!`,
+            false
+          );
+        }
+      }
+    }
 
     // A. Eat / harvest berries & wheat
     if (rt === ResourceType.BERRY && this.resourceAmt[cell] > 0) {
@@ -3559,6 +4250,38 @@ export class SimWorld {
           true
         );
       }
+      // 4g. Sacred World Tree Shrine (圣树祭坛 — devout tribes erect altars near the World Tree or village!)
+      else if (
+        b === BuildingType.NONE &&
+        this.tribeTreeAttitude[tribe] >= 10 &&
+        this.tribeShrines[tribe] < 2 &&
+        (homeScent >= 24 || Math.abs(tx - this.worldTreeX) + Math.abs(ty - this.worldTreeY) <= 14) &&
+        (Math.abs(tx - this.worldTreeX) + Math.abs(ty - this.worldTreeY) >= 3) &&
+        this.hasClearBuildingSpacing(tx, ty) &&
+        !this.hasNearbyBuilding(tx, ty, BuildingType.SHRINE, 6) &&
+        this.npcWood[id] >= SIM_RULES.woodCostShrine - archDisc
+      ) {
+        this.npcWood[id] -= SIM_RULES.woodCostShrine - archDisc;
+        this.resourceType[cell] = ResourceType.NONE;
+        this.building[cell] = BuildingType.SHRINE;
+        this.owner[cell] = tribe;
+        this.territory[cell] = tribe;
+        this.territoryStr[cell] = 235;
+        this.buildingHp[cell] = 235;
+        this.tribeTreeAttitude[tribe] = clampInt(this.tribeTreeAttitude[tribe] + 8, -100, 100);
+        this.worldTreeVitality = clampInt(this.worldTreeVitality + 18, 0, SIM_RULES.worldTreeMaxVitality);
+        this.spawnParticle(tx * 8 + 4, ty * 8, 0, -1, 10, 22);
+        this.pushChronicle(
+          'world_tree',
+          tribe,
+          tx,
+          ty,
+          `圣坛落成：${this.tribeNames[tribe]}在 (${tx}, ${ty}) 修筑圣树祭坛，香火缭绕滋养世界之树！`,
+          false,
+          `SHRINE: ${this.tribeNamesEn[tribe]} ERECTED WORLD TREE SHRINE AT (${tx},${ty})!`,
+          true
+        );
+      }
       // 5. Upgrade House -> Stone-Roof Village Hall
       else if (
         b === BuildingType.HOUSE &&
@@ -3687,6 +4410,7 @@ export class SimWorld {
         this.animAge[aid]++;
         if (this.animAge[aid] >= SIM_RULES.animalMaxAgeTicks && this.lfsr.nextBits(4) === 0) {
           this.animAlive[aid] = 0;
+          this.absorbLifeIntoWorldTree(tx, ty, 7, false);
           continue;
         }
         if (this.animHunger[aid] < 255) this.animHunger[aid]++;
@@ -3705,6 +4429,7 @@ export class SimWorld {
         if (this.animHunger[aid] >= 245) {
           if (this.animHp[aid] <= 3) {
             this.animAlive[aid] = 0;
+            this.absorbLifeIntoWorldTree(tx, ty, 6, false);
             continue;
           }
           this.animHp[aid] -= 3;
@@ -3715,6 +4440,7 @@ export class SimWorld {
           if (this.lfsr.nextBits(3) === 0) {
             if (this.animHp[aid] <= 2) {
               this.animAlive[aid] = 0;
+              this.absorbLifeIntoWorldTree(tx, ty, 6, false);
               continue;
             }
             this.animHp[aid] -= 2;
@@ -3827,6 +4553,7 @@ export class SimWorld {
               this.animFlash[oid] = 4;
               if (this.animHp[oid] <= 25) {
                 this.animAlive[oid] = 0;
+                this.absorbLifeIntoWorldTree(this.animX[oid] >> FP_SHIFT, this.animY[oid] >> FP_SHIFT, 8, false);
                 this.spawnParticle(this.animX[oid] >> 1, this.animY[oid] >> 1, 0, -1, 6, 31);
                 this.pushChronicle(
                   'wildlife',
@@ -3849,6 +4576,7 @@ export class SimWorld {
               Math.abs(this.animY[oid] - this.animY[aid]) < 18
             ) {
               this.animAlive[oid] = 0;
+              this.absorbLifeIntoWorldTree(this.animX[oid] >> FP_SHIFT, this.animY[oid] >> FP_SHIFT, 7, false);
               this.animHunger[aid] = Math.max(0, this.animHunger[aid] - 110);
               this.spawnParticle(this.animX[oid] >> 1, this.animY[oid] >> 1, 0, -1, 5, 24);
               break;
@@ -4279,9 +5007,19 @@ export class SimWorld {
         score += (255 - this.pherHome[homeBase + npi]) * 2;
         if (this.territory[ni] === 0) score += 45 + gExplore * 3;
         if (this.terrain[ni] === Terrain.FERTILE) score += 20;
+      } else if (state === NpcState.WORSHIP || state === NpcState.EXPLOIT) {
+        const curDist = Math.abs(tx - this.worldTreeX) + Math.abs(ty - this.worldTreeY);
+        const nextDist = Math.abs(nx - this.worldTreeX) + Math.abs(ny - this.worldTreeY);
+        score += (curDist - nextDist) * 200;
+        if (this.building[ni] === BuildingType.SHRINE && state === NpcState.WORSHIP) score += 40;
       } else if (state === NpcState.COMBAT) {
         score += this.pherDanger[npi] * 4;
         if (this.isAdjacentToRivalTerritory(nx, ny, tribe)) score += 60;
+        if (this.tribeTreeAttitude[tribe] >= 16 && this.worldTreeWrath >= 30) {
+          const curDist = Math.abs(tx - this.worldTreeX) + Math.abs(ty - this.worldTreeY);
+          const nextDist = Math.abs(nx - this.worldTreeX) + Math.abs(ny - this.worldTreeY);
+          score += (curDist - nextDist) * 140;
+        }
       } else {
         if (role === NpcRole.GUARD) {
           score += this.pherDanger[npi] * 3;
@@ -4371,6 +5109,7 @@ export class SimWorld {
     const ty = this.npcY[id] >> FP_SHIFT;
     this.npcAlive[id] = 0;
     this.tribeDeaths[tribe]++;
+    this.absorbLifeIntoWorldTree(tx, ty, 14, true);
     this.spawnParticle(this.npcX[id] >> 1, this.npcY[id] >> 1, 0, -1, 8, 20);
     if (this.tribeKingId[tribe] === id) {
       const oldZh = this.tribeKingNameZh[tribe];
@@ -4418,6 +5157,7 @@ export class SimWorld {
     this.tribeHospitals.fill(0);
     this.tribeLibraries.fill(0);
     this.tribeColosseums.fill(0);
+    this.tribeShrines.fill(0);
     this.tribeBridges.fill(0);
     this.tribeFarms.fill(0);
     this.tribeDocks.fill(0);
@@ -4431,6 +5171,8 @@ export class SimWorld {
     let pop = 0;
     let sick = 0;
     let resting = 0;
+    let worshippers = 0;
+    let exploiters = 0;
     for (let id = 0; id < MAX_NPCS; id++) {
       if (this.npcAlive[id] === 1) {
         pop++;
@@ -4440,15 +5182,22 @@ export class SimWorld {
           sick++;
           this.tribeSick[tr]++;
         }
-        if (this.npcState[id] === NpcState.REST) {
+        const st = this.npcState[id] as NpcState;
+        if (st === NpcState.REST) {
           resting++;
           this.tribeResting[tr]++;
+        } else if (st === NpcState.WORSHIP) {
+          worshippers++;
+        } else if (st === NpcState.EXPLOIT) {
+          exploiters++;
         }
       }
     }
     this.totalPop = pop;
     this.totalSickNpcs = sick;
     this.totalRestingNpcs = resting;
+    this.totalWorshippers = worshippers;
+    this.totalExploiters = exploiters;
 
     let deer = 0;
     let wolves = 0;
@@ -4488,6 +5237,7 @@ export class SimWorld {
     let hospitals = 0;
     let libraries = 0;
     let colosseums = 0;
+    let shrines = 0;
     let bridges = 0;
     let ecoScore = 0;
     for (let i = 0; i < GRID_CELLS; i++) {
@@ -4499,7 +5249,7 @@ export class SimWorld {
       const rt = this.resourceType[i] as ResourceType;
       if (rt === ResourceType.TREE && this.resourceAmt[i] > 0) ecoScore += 2;
       else if (rt === ResourceType.BERRY && this.resourceAmt[i] > 0) ecoScore += 6;
-      else if (rt === ResourceType.WORLD_TREE) ecoScore += 40;
+      else if (rt === ResourceType.WORLD_TREE) ecoScore += 40 + this.worldTreeStage * 65;
 
       const t = this.territory[i];
       if (t >= 1 && t <= MAX_TRIBES) this.tribeTerritoryCount[t]++;
@@ -4509,6 +5259,7 @@ export class SimWorld {
       else if (b === BuildingType.DOCK) ecoScore += 5;
       else if (b === BuildingType.LIBRARY) ecoScore += 6;
       else if (b === BuildingType.HOSPITAL) ecoScore += 4;
+      else if (b === BuildingType.SHRINE) ecoScore += 10;
 
       if (b === BuildingType.BRIDGE) {
         bridges++;
@@ -4540,6 +5291,9 @@ export class SimWorld {
         } else if (b === BuildingType.COLOSSEUM) {
           this.tribeColosseums[own]++;
           colosseums++;
+        } else if (b === BuildingType.SHRINE) {
+          this.tribeShrines[own]++;
+          shrines++;
         } else if (b === BuildingType.FARM) this.tribeFarms[own]++;
         else if (b === BuildingType.DOCK) this.tribeDocks[own]++;
         else if (b === BuildingType.PALISADE || b === BuildingType.TOWER) this.tribeDefenses[own]++;
@@ -4553,6 +5307,7 @@ export class SimWorld {
     this.totalHospitals = hospitals;
     this.totalLibraries = libraries;
     this.totalColosseums = colosseums;
+    this.totalShrines = shrines;
     this.totalBridges = bridges;
 
     // Resource-driven Natural Ecological Carrying Capacity (covers ALL living beings: humans + wildlife!)
@@ -4651,7 +5406,9 @@ export class SimWorld {
         hospitals: this.tribeHospitals[t],
         libraries: this.tribeLibraries[t],
         colosseums: this.tribeColosseums[t],
+        shrines: this.tribeShrines[t],
         bridges: this.tribeBridges[t],
+        treeAttitude: this.tribeTreeAttitude[t],
         farms: this.tribeFarms[t],
         docks: this.tribeDocks[t],
         boats: this.tribeBoats[t],
@@ -4678,6 +5435,15 @@ export class SimWorld {
       worldStyle: this.worldStyle,
       worldTreeX: this.worldTreeX,
       worldTreeY: this.worldTreeY,
+      worldTreeVitality: this.worldTreeVitality,
+      worldTreeStage: this.worldTreeStage,
+      worldTreeWrath: this.worldTreeWrath,
+      worldTreeAbsorbed: this.worldTreeAbsorbed,
+      worldTreeOfferings: this.worldTreeOfferings,
+      worldTreeExploits: this.worldTreeExploits,
+      totalWorshippers: this.totalWorshippers,
+      totalExploiters: this.totalExploiters,
+      shrineCount: this.totalShrines,
       tick: this.tick,
       year: this.getYear(),
       dayPhase: this.getDayPhase(),
@@ -4836,6 +5602,10 @@ export class SimWorld {
     for (let w = 0; w < WEATHER_CELLS; w++) {
       h = Math.imul(h ^ this.weatherGrid[w] ^ (this.weatherMoisture[w] << 3), 16777619) >>> 0;
     }
+    h = Math.imul(
+      h ^ (this.worldTreeVitality | (this.worldTreeStage << 11) | (this.worldTreeWrath << 15)),
+      16777619
+    ) >>> 0;
     return h >>> 0;
   }
 }

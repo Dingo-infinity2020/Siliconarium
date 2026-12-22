@@ -53,19 +53,19 @@ export const LFSR_POLY_MASK = 0xd0000001;
 export const TICKS_PER_YEAR = 180;
 export const SPEED_STEPS = [1, 2, 4, 8, 0] as const;
 
-// World geography archetypes (2 bits) — LFSR selects distinct multi-island / highland maps
+// World geography archetypes (2 bits) — LFSR selects 4 cohesive, physically-grounded eccentric landforms
 export enum WorldMapStyle {
-  ARCHIPELAGO = 0,     // 千岛群礁：多座孤岛与浅海航道
-  TWIN_CONTINENTS = 1, // 双陆海峡：两片高地大陆与外围孤岛
-  ATOLL_LAGOON = 2,    // 环礁内海：环形山岛与中央圣岛
-  HIGHLAND_ISLES = 3,  // 高岭孤岛：雪峰峡湾与离岸群岛
+  CRESCENT_CALDERA = 0, // 月牙环海：火山破口弧形大陆与深湾圣岛
+  FJORD_PENINSULA = 1,  // 峡湾巨陆：冰川蚀刻的深邃峡湾、半岛与地峡
+  TWIN_BRIDGE = 2,      // 双陆地峡：两座雕塑感大陆与窄海断桥海峡
+  TECTONIC_SPINE = 3,   // 断层龙脊：S形造山脊梁横贯全陆、迎风与背风双域
 }
 
 export const WORLD_STYLE_NAMES: Record<WorldMapStyle, { zh: string; en: string }> = {
-  [WorldMapStyle.ARCHIPELAGO]: { zh: '千岛群礁', en: 'ARCHIPELAGO' },
-  [WorldMapStyle.TWIN_CONTINENTS]: { zh: '双陆海峡', en: 'TWIN REALMS' },
-  [WorldMapStyle.ATOLL_LAGOON]: { zh: '环礁内海', en: 'ATOLL SEA' },
-  [WorldMapStyle.HIGHLAND_ISLES]: { zh: '高岭孤岛', en: 'HIGHLAND ISLES' },
+  [WorldMapStyle.CRESCENT_CALDERA]: { zh: '月牙环海', en: 'CRESCENT BAY' },
+  [WorldMapStyle.FJORD_PENINSULA]: { zh: '峡湾巨陆', en: 'FJORD REALM' },
+  [WorldMapStyle.TWIN_BRIDGE]: { zh: '双陆地峡', en: 'TWIN ISTHMUS' },
+  [WorldMapStyle.TECTONIC_SPINE]: { zh: '断层龙脊', en: 'DRAGON SPINE' },
 };
 
 // Terrain IDs (3 bits)
@@ -86,8 +86,8 @@ export const ELEVATION_NAMES = [
   '低地平原', // 3
   '丘陵台地', // 4
   '高原台地', // 5
-  '险峻山脊', // 6
-  '皑皑雪峰', // 7
+  '险峻山脉', // 6
+  '连绵雪岭', // 7
 ] as const;
 
 // Resource IDs (3 bits: 0..7)
@@ -97,8 +97,26 @@ export enum ResourceType {
   BERRY = 2,
   ORE = 3,
   STUMP = 4,
-  WORLD_TREE = 5, // 传说级「世界之树」圣地奇观
+  WORLD_TREE = 5, // 传说级「世界之树」活体奇观
 }
+
+// World Tree 5 evolutionary growth stages (pure integer thresholds on worldTreeVitality 0..1000)
+export const WORLD_TREE_STAGE_THRESHOLDS = [0, 180, 380, 640, 880] as const;
+export const WORLD_TREE_STAGE_NAMES_ZH = [
+  '灵芽初萌', // Stage 0
+  '圣苗成木', // Stage 1
+  '繁茂圣树', // Stage 2
+  '参天古木', // Stage 3
+  '穹顶神木', // Stage 4
+] as const;
+export const WORLD_TREE_STAGE_NAMES_EN = [
+  'SPROUT',
+  'SAPLING',
+  'SACRED TREE',
+  'ELDER TITAN',
+  'WORLD CANOPY',
+] as const;
+export const WORLD_TREE_AURA_RADIUS = [12, 20, 30, 44, 62] as const;
 
 // Diverse Tree Species (2 bits: 0..3)
 export enum TreeSpecies {
@@ -130,7 +148,7 @@ export const TREE_STAGE_NAMES: Record<TreeStage, string> = {
   [TreeStage.SHEDDING]: '落叶枯枝',
 };
 
-// Building IDs (5 bits: 0..16)
+// Building IDs (5 bits: 0..17)
 export enum BuildingType {
   NONE = 0,
   ROAD = 1,
@@ -149,6 +167,7 @@ export enum BuildingType {
   HOSPITAL = 14,
   LIBRARY = 15,
   COLOSSEUM = 16,
+  SHRINE = 17, // 圣树祭坛：信徒供奉、凝聚祈福与疗愈气场
 }
 
 // Up to 6 simultaneous dynamic civilizations (3 bits: 0 = neutral, 1..6 = tribe slot)
@@ -179,7 +198,7 @@ export enum NpcRole {
   GUARD = 3,
 }
 
-// NPC Finite State Machine states (3 bits)
+// NPC Finite State Machine states (4 bits)
 export enum NpcState {
   WANDER = 0,
   SEEK_FOOD = 1,
@@ -191,6 +210,8 @@ export enum NpcState {
   REST = 7,
   RAID = 8,
   CELEBRATE = 9,
+  WORSHIP = 10, // 朝圣祭拜世界之树
+  EXPLOIT = 11, // 唯利是图·盗采世界之树灵脂神木
 }
 
 // Rare World Celestial Phenomena (2 bits)
@@ -283,7 +304,8 @@ export type ChronicleCategory =
   | 'celestial'
   | 'drought'
   | 'locust'
-  | 'festival';
+  | 'festival'
+  | 'world_tree';
 
 export interface ChronicleEntry {
   id: number;
@@ -353,11 +375,20 @@ export const SIM_RULES = {
   woodCostHospital: 7,
   woodCostLibrary: 8,
   woodCostColosseum: 10,
+  woodCostShrine: 6,
   monarchMinPop: 14,
   celestialIntervalTicks: 780,
   celestialDurationTicks: 190,
   locustDurationTicks: 210,
   greatDroughtDurationTicks: 240,
+  // Living World Tree lifecycle, absorption & ideological rules (pure integer)
+  worldTreeInitialVitality: 90,
+  worldTreeMaxVitality: 1000,
+  worldTreePulseInterval: 24,
+  worldTreeExploitWoodGain: 6,
+  worldTreeExploitFoodGain: 4,
+  worldTreeExploitVitalityDrain: 14,
+  worldTreeWorshipVitalityGain: 12,
 } as const;
 
 // Procedural Chinese & Compact FPGA English Civilization Naming ROM tables (deterministic via LFSR)
@@ -450,6 +481,7 @@ export const BUILDING_NAMES: Record<BuildingType, string> = {
   [BuildingType.HOSPITAL]: '医馆医院',
   [BuildingType.LIBRARY]: '藏书图书馆',
   [BuildingType.COLOSSEUM]: '斗兽场',
+  [BuildingType.SHRINE]: '圣树祭坛',
 };
 
 export const VIEW_MODE_NAMES: Record<ViewMode, string> = {

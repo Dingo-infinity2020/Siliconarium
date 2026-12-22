@@ -1,0 +1,95 @@
+{
+  "targetDevice": "XC7A35T-2FGG484I (ALINX AX7035B)",
+  "seedHex": "0x7A35B001",
+  "lfsrPolynomialHex": "0xD0000001",
+  "gridDimensions": "160x90",
+  "worldStyle": {
+    "id": 0,
+    "zh": "月牙环海",
+    "en": "CRESCENT BAY"
+  },
+  "worldTreeCoord": {
+    "x": 72,
+    "y": 50
+  },
+  "lfsrFirst16": [
+    "0xED1AD801",
+    "0xA68D6C01",
+    "0x8346B601",
+    "0x91A35B01",
+    "0x98D1AD81",
+    "0x9C68D6C1",
+    "0x9E346B61",
+    "0x9F1A35B1",
+    "0x9F8D1AD9",
+    "0x9FC68D6D",
+    "0x9FE346B7",
+    "0x9FF1A35A",
+    "0x4FF8D1AD",
+    "0xF7FC68D7",
+    "0xABFE346A",
+    "0x55FF1A35"
+  ],
+  "checkpoints": [
+    {
+      "tick": 0,
+      "year": 0,
+      "checksumHex": "0xB28B3F82",
+      "activeTribeCount": 5,
+      "totalPop": 50,
+      "totalCreatures": 133,
+      "ecologicalCapacity": 366,
+      "worldTreeStage": 0,
+      "worldTreeVitality": 90,
+      "worldTreeWrath": 0,
+      "worldTreeOfferings": 0,
+      "worldTreeExploits": 0,
+      "liveSubtitleEn": "Y0 Y0 CRESCENT BAY: WORLD TREE AT (72,50); 5 REALMS RISE."
+    },
+    {
+      "tick": 60,
+      "year": 0,
+      "checksumHex": "0x9CF169D4",
+      "activeTribeCount": 5,
+      "totalPop": 55,
+      "totalCreatures": 135,
+      "ecologicalCapacity": 369,
+      "worldTreeStage": 0,
+      "worldTreeVitality": 103,
+      "worldTreeWrath": 0,
+      "worldTreeOfferings": 0,
+      "worldTreeExploits": 0,
+      "liveSubtitleEn": "Y0 Y0 CRESCENT BAY: WORLD TREE AT (72,50); 5 REALMS RISE."
+    },
+    {
+      "tick": 240,
+      "year": 1,
+      "checksumHex": "0x55E87F9E",
+      "activeTribeCount": 5,
+      "totalPop": 76,
+      "totalCreatures": 158,
+      "ecologicalCapacity": 375,
+      "worldTreeStage": 0,
+      "worldTreeVitality": 148,
+      "worldTreeWrath": 0,
+      "worldTreeOfferings": 0,
+      "worldTreeExploits": 0,
+      "liveSubtitleEn": "Y1 ACADEMY: GALE LEAGUE & STAR REALM FORGE SCHOLARLY PACT!"
+    },
+    {
+      "tick": 600,
+      "year": 3,
+      "checksumHex": "0xC9795A0E",
+      "activeTribeCount": 5,
+      "totalPop": 126,
+      "totalCreatures": 224,
+      "ecologicalCapacity": 381,
+      "worldTreeStage": 1,
+      "worldTreeVitality": 267,
+      "worldTreeWrath": 0,
+      "worldTreeOfferings": 0,
+      "worldTreeExploits": 0,
+      "liveSubtitleEn": "Y3 WONDER: CREST HOUSE COMPLETED COLOSSEUM AT (38,54)!"
+    }
+  ]
+}

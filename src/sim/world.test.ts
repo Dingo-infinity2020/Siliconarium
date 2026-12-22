@@ -471,3 +471,175 @@ test('AutoCameraDirector paces strictly by fixed 60Hz VSync frames, targets pher
   assert.equal(frozen.camY, camY);
 });
 
+test('cohesive sculpted landforms and continuous merged steep mountain cordilleras eliminate isolated rock spikes', () => {
+  const probeSeeds = [
+    0x7a35b001,
+    0x13579bdf,
+    0x2468ace1,
+    0xdeadbeef,
+    0x55aa33cc,
+    0x99887766,
+    0x42424242,
+    0x0fedcba9,
+  ];
+  const seenStyles = new Set<WorldMapStyle>();
+
+  for (const seed of probeSeeds) {
+    const w = new SimWorld(seed);
+    seenStyles.add(w.worldStyle);
+
+    let rockCount = 0;
+    let isolatedRockSpikes = 0;
+    let connectedRockCells = 0;
+    let snowRidges = 0;
+
+    for (let y = 1; y < 89; y++) {
+      for (let x = 1; x < 159; x++) {
+        const idx = y * GRID_W + x;
+        if (w.terrain[idx] !== Terrain.ROCK) continue;
+        rockCount++;
+        if (w.elevation[idx] >= 7) snowRidges++;
+
+        let orthoNeighbors = 0;
+        if (w.terrain[idx - 1] === Terrain.ROCK) orthoNeighbors++;
+        if (w.terrain[idx + 1] === Terrain.ROCK) orthoNeighbors++;
+        if (w.terrain[idx - GRID_W] === Terrain.ROCK) orthoNeighbors++;
+        if (w.terrain[idx + GRID_W] === Terrain.ROCK) orthoNeighbors++;
+
+        if (orthoNeighbors === 0) isolatedRockSpikes++;
+        if (orthoNeighbors >= 2) connectedRockCells++;
+      }
+    }
+
+    assert.ok(rockCount >= 60, `Expected continuous mountain cordillera (>=60 rock tiles) on seed 0x${seed.toString(16)}, got ${rockCount}`);
+    assert.equal(
+      isolatedRockSpikes,
+      0,
+      `Expected zero isolated 1x1 rock spikes on seed 0x${seed.toString(16)}, found ${isolatedRockSpikes}`
+    );
+    const connectedRatio = connectedRockCells / Math.max(1, rockCount);
+    assert.ok(
+      connectedRatio >= 0.85,
+      `Expected >=85% multi-neighbor merged mountain cells on seed 0x${seed.toString(16)}, got ${(connectedRatio * 100).toFixed(1)}%`
+    );
+    assert.ok(
+      snowRidges >= 10,
+      `Expected continuous snow-capped interior alpine ridges (elev 7) on seed 0x${seed.toString(16)}, got ${snowRidges}`
+    );
+  }
+
+  assert.equal(seenStyles.size, 4, `Expected all 4 cohesive landform archetypes across seeds, got ${seenStyles.size}`);
+});
+
+test('living World Tree grows across stages via life absorption, lifts continental ecology, and reacts to worship vs greedy exploitation', () => {
+  const world = new SimWorld(0x7a35b001);
+  const s0 = world.getSummary();
+  assert.equal(s0.worldTreeStage, 0, 'World Tree starts at Stage 0 (Sapling)');
+  assert.ok(s0.worldTreeVitality >= 40 && s0.worldTreeVitality < 180);
+  const baseCap = s0.ecologicalCapacity;
+
+  // Verify life absorption feeds the World Tree and grows it all the way to Stage 4 (World Canopy)
+  const wtx = world.worldTreeX;
+  const wty = world.worldTreeY;
+  world.absorbLifeIntoWorldTree(wtx + 2, wty, 160, true);
+  assert.equal(world.worldTreeStage, 1, 'Expected growth to Stage 1 after absorbing nearby life');
+  world.absorbLifeIntoWorldTree(wtx - 2, wty + 1, 220, true);
+  assert.equal(world.worldTreeStage, 2, 'Expected growth to Stage 2');
+  world.absorbLifeIntoWorldTree(wtx + 1, wty - 2, 260, true);
+  assert.equal(world.worldTreeStage, 3, 'Expected growth to Stage 3');
+  world.absorbLifeIntoWorldTree(wtx, wty + 2, 260, true);
+  assert.equal(world.worldTreeStage, 4, 'Expected growth to Stage 4 (World Canopy)');
+
+  world.recomputeCounts();
+  const sGrown = world.getSummary();
+  assert.ok(
+    sGrown.ecologicalCapacity > baseCap,
+    `Expected Stage 4 World Tree to lift continental carrying capacity (${sGrown.ecologicalCapacity} > ${baseCap})`
+  );
+
+  // Verify World Tree growth emits major historical annals with pure printable ASCII English
+  const wtAnnals = sGrown.chronicle.filter((e) => e.category === 'world_tree');
+  assert.ok(wtAnnals.length >= 2, `Expected major World Tree chronicle entries, got ${wtAnnals.length}`);
+  for (const e of wtAnnals) {
+    assert.ok(/^[\x20-\x7E]+$/.test(e.textEn), `Expected pure ASCII in World Tree annal: ${e.textEn}`);
+  }
+
+  // Verify devout worship (NpcState.WORSHIP) and greedy exploitation (NpcState.EXPLOIT)
+  let pilgrimId = -1;
+  let exploiterId = -1;
+  for (let id = 0; id < MAX_NPCS; id++) {
+    if (world.npcAlive[id] === 0) continue;
+    if (pilgrimId === -1) {
+      pilgrimId = id;
+    } else if (world.npcTribe[id] !== world.npcTribe[pilgrimId]) {
+      exploiterId = id;
+      break;
+    }
+  }
+  assert.ok(pilgrimId >= 0 && exploiterId >= 0, 'Expected NPCs from two distinct tribes');
+
+  const devoutTribe = world.npcTribe[pilgrimId];
+  const greedyTribe = world.npcTribe[exploiterId];
+
+  // Place pilgrim adjacent to World Tree in WORSHIP state
+  world.npcAge[pilgrimId] = SIM_RULES.npcChildAgeTicks + 60;
+  world.npcState[pilgrimId] = NpcState.WORSHIP;
+  world.npcX[pilgrimId] = ((wtx + 1) << 4) + 8;
+  world.npcY[pilgrimId] = (wty << 4) + 8;
+  world.npcHp[pilgrimId] = 60;
+  world.npcHunger[pilgrimId] = 20;
+  world.npcEnergy[pilgrimId] = 170;
+  world.npcSick[pilgrimId] = 50;
+
+  // Place exploiter adjacent to World Tree in EXPLOIT state
+  world.npcAge[exploiterId] = SIM_RULES.npcChildAgeTicks + 60;
+  world.npcState[exploiterId] = NpcState.EXPLOIT;
+  world.npcX[exploiterId] = ((wtx - 1) << 4) + 8;
+  world.npcY[exploiterId] = (wty << 4) + 8;
+  world.npcHunger[exploiterId] = 20;
+  world.npcEnergy[exploiterId] = 170;
+  world.npcWood[exploiterId] = 0;
+  world.worldTreeWrath = 50;
+  const greedyWoodBefore = world.tribeWoodStock[greedyTribe];
+  const offeringsBefore = world.worldTreeOfferings;
+  const exploitsBefore = world.worldTreeExploits;
+  const devoutAttBefore = world.tribeTreeAttitude[devoutTribe];
+  const greedyAttBefore = world.tribeTreeAttitude[greedyTribe];
+
+  // Also test BuildingType.SHRINE tracking
+  const shrineCell = Math.min(GRID_CELLS - 1, (wty + 3) * GRID_W + wtx);
+  world.terrain[shrineCell] = Terrain.GRASS;
+  world.building[shrineCell] = BuildingType.SHRINE;
+  world.owner[shrineCell] = devoutTribe;
+
+  for (let t = 0; t < 24; t++) {
+    world.stepTick();
+  }
+
+  const sAfter = world.getSummary();
+  assert.ok(sAfter.shrineCount >= 1, 'Expected Shrine count to register in SimSummary');
+  assert.ok(
+    world.worldTreeOfferings > offeringsBefore,
+    `Expected pilgrim worship offering to increment (${world.worldTreeOfferings} > ${offeringsBefore})`
+  );
+  assert.ok(
+    world.worldTreeExploits > exploitsBefore || world.tribeWoodStock[greedyTribe] > greedyWoodBefore,
+    'Expected greedy exploiter to harvest golden sap wood/food from the World Tree'
+  );
+  assert.ok(
+    world.tribeTreeAttitude[devoutTribe] > devoutAttBefore,
+    `Expected worship to raise tribe attitude (${world.tribeTreeAttitude[devoutTribe]} > ${devoutAttBefore})`
+  );
+  assert.ok(
+    world.tribeTreeAttitude[greedyTribe] < greedyAttBefore,
+    `Expected exploitation to lower tribe attitude (${world.tribeTreeAttitude[greedyTribe]} < ${greedyAttBefore})`
+  );
+  assert.ok(
+    SPRITES_25D.worldTreeStage0.w === 12 &&
+      SPRITES_25D.worldTreeStage4_0.w === 34 &&
+      SPRITES_25D.shrine.w === 10,
+    'Expected all 5-stage World Tree and Shrine 2.5D sprites present'
+  );
+});
+
+

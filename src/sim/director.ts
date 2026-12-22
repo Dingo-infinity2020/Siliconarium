@@ -135,8 +135,13 @@ export class AutoCameraDirector {
         this.targetCamX = clampCamX(latest.tx - (VIEW_TILES_W >> 1));
         this.targetCamY = clampCamY(latest.ty - (VIEW_TILES_H >> 1));
         this.phaseFrames = 0;
-        this.focusLabelZh = `自动导播 · 大事追踪 (${latest.tx},${latest.ty})`;
-        this.focusLabelEn = `AUTO CAM: EVENT (${latest.tx},${latest.ty})`;
+        if (latest.category === 'world_tree') {
+          this.focusLabelZh = `自动导播 · 圣树异动 (${latest.tx},${latest.ty})`;
+          this.focusLabelEn = `AUTO CAM: WORLD TREE (${latest.tx},${latest.ty})`;
+        } else {
+          this.focusLabelZh = `自动导播 · 大事追踪 (${latest.tx},${latest.ty})`;
+          this.focusLabelEn = `AUTO CAM: EVENT (${latest.tx},${latest.ty})`;
+        }
         changed = nextMode !== currentMode;
       }
     } else if (currentMode === CameraMode.GLOBAL_4X4) {
@@ -247,7 +252,11 @@ export class AutoCameraDirector {
     if (world.worldTreeX > 0 && world.worldTreeY > 0) {
       const wsx = Math.min(WEATHER_W - 1, (world.worldTreeX / 20) | 0);
       const wsy = Math.min(WEATHER_H - 1, (world.worldTreeY / 18) | 0);
-      this.sectorScores[wsy * WEATHER_W + wsx] += 180;
+      const treeInterest =
+        180 +
+        world.worldTreeWrath * 4 +
+        (world.totalWorshippers + world.totalExploiters) * 18;
+      this.sectorScores[wsy * WEATHER_W + wsx] += treeInterest;
     }
     if (world.locustActive) {
       const ltx = world.locustX >> 4;

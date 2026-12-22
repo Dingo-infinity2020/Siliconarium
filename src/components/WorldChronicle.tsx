@@ -13,6 +13,7 @@ import {
   VIEW_TILES_W,
   WEATHER_META,
   WORLD_STYLE_NAMES,
+  WORLD_TREE_STAGE_NAMES_ZH,
   WeatherType,
 } from '../sim/constants';
 import { SimSummary } from '../sim/world';
@@ -229,6 +230,32 @@ export const WorldChronicle: React.FC<WorldChronicleProps> = ({
             火{summary.activeFires}
           </span>
         </div>
+
+        {/* Living World Tree Growth, Vitality, Worship & Wrath Telemetry */}
+        {summary.worldTreeX > 0 && (
+          <button
+            type="button"
+            onClick={() => onJumpCamera(summary.worldTreeX, summary.worldTreeY, true)}
+            title={`世界之树（Lv.${summary.worldTreeStage} ${WORLD_TREE_STAGE_NAMES_ZH[summary.worldTreeStage] ?? ''}）· 生机:${summary.worldTreeVitality} · 已吸收生灵:${summary.worldTreeAbsorbed} · 朝拜:${summary.worldTreeOfferings} · 盗采:${summary.worldTreeExploits} · 震怒:${summary.worldTreeWrath}`}
+            className="mt-1 flex w-full items-center justify-between gap-1 rounded-xs bg-[#18211D] px-1.5 py-0.5 font-mono-tabular text-[10px] text-[#B9C7BF] transition-colors hover:bg-[#1E2A25] focus-visible:outline-1 focus-visible:outline-[#EDBE3E] cursor-pointer whitespace-nowrap"
+          >
+            <span className="truncate">
+              <span className="text-[#9ED45D]">
+                圣树Lv.{summary.worldTreeStage} {WORLD_TREE_STAGE_NAMES_ZH[summary.worldTreeStage] ?? ''}
+              </span>
+              <span className="text-[#8E9B94]"> · 机{summary.worldTreeVitality}</span>
+            </span>
+            <span className="shrink-0">
+              {summary.worldTreeWrath >= 35 ? (
+                <span className="text-[#FF6B57] font-semibold">震怒{summary.worldTreeWrath}</span>
+              ) : (
+                <span className="text-[#EDBE3E]">
+                  朝{summary.totalWorshippers} 盗{summary.totalExploiters} 坛{summary.shrineCount}
+                </span>
+              )}
+            </span>
+          </button>
+        )}
       </div>
 
       {/* Section 3: Dynamic 4-6 Civilizations (Name, Monarch, Specialty, Language, Diplomacy) */}
@@ -257,6 +284,12 @@ export const WorldChronicle: React.FC<WorldChronicleProps> = ({
                     {subtitleLang === 'en' ? t.nameEn : t.name}
                   </span>
                   <span className="text-[10px] text-[#9ED45D] shrink-0">{t.traitName}</span>
+                  {t.treeAttitude >= 22 && (
+                    <span className="text-[10px] text-[#79BFD4] shrink-0">护树</span>
+                  )}
+                  {t.treeAttitude <= -22 && (
+                    <span className="text-[10px] text-[#FF7B3D] shrink-0">盗木</span>
+                  )}
                 </div>
                 <span className="font-mono-tabular text-[11px] text-[#D6D2C6] whitespace-nowrap shrink-0">
                   {t.population}人
@@ -274,11 +307,12 @@ export const WorldChronicle: React.FC<WorldChronicleProps> = ({
                 </span>
                 <span className="shrink-0">
                   {t.castles > 0 ? `堡${t.castles} ` : ''}
+                  {t.shrines > 0 ? `坛${t.shrines} ` : ''}
                   {t.hospitals > 0 ? `医${t.hospitals} ` : ''}
                   {t.libraries > 0 ? `书${t.libraries} ` : ''}
                   {t.colosseums > 0 ? `斗${t.colosseums} ` : ''}
                   {t.arenas > 0 ? `场${t.arenas} ` : ''}
-                  船{t.boats}
+                  {t.boats > 0 ? `船${t.boats}` : ''}
                   {t.alliesCount > 0 ? ` 盟${t.alliesCount}` : ''}
                   {t.rivalsCount > 0 ? ` 敌${t.rivalsCount}` : ''}
                 </span>

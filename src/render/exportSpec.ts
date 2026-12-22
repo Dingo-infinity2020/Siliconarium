@@ -110,6 +110,17 @@ export interface FpgaExportSpec {
       lm75TempI2cSeedEntropy: { SCL: string; SDA: string };
       usbUartCp2102Chronicle: { RXD: string; TXD: string };
       microSdSpi: { CLK: string; CMD: string; DAT0: string; DAT3: string; CD_N: string };
+      gigabitEthJl2121Rgmii: {
+        GTXC: string;
+        TXD: string[];
+        TXEN: string;
+        RXC: string;
+        RXD: string[];
+        RXDV: string;
+        MDC: string;
+        MDIO: string;
+        RESET: string;
+      };
     };
   };
   hardwareConstants: {
@@ -289,6 +300,17 @@ export function buildFpgaExportSpec(currentSeed: number): FpgaExportSpec {
         lm75TempI2cSeedEntropy: { SCL: 'M22', SDA: 'N22' },
         usbUartCp2102Chronicle: { RXD: 'G15', TXD: 'G16' },
         microSdSpi: { CLK: 'N15', CMD: 'P15', DAT0: 'P16', DAT3: 'N13', CD_N: 'R16' },
+        gigabitEthJl2121Rgmii: {
+          GTXC: 'L14',
+          TXD: ['J21', 'M20', 'L18', 'L20'],
+          TXEN: 'L19',
+          RXC: 'K18',
+          RXD: ['K19', 'M15', 'J17', 'J20'],
+          RXDV: 'M21',
+          MDC: 'K17',
+          MDIO: 'K16',
+          RESET: 'L15',
+        },
       },
     },
     hardwareConstants: {

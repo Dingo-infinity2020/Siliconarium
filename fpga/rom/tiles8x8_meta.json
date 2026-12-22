@@ -1,0 +1,142 @@
+[
+  {
+    "index": 0,
+    "key": "deepWater0",
+    "byteOffset": 0,
+    "w": 8,
+    "h": 8
+  },
+  {
+    "index": 1,
+    "key": "deepWater1",
+    "byteOffset": 64,
+    "w": 8,
+    "h": 8
+  },
+  {
+    "index": 2,
+    "key": "shallowWater0",
+    "byteOffset": 128,
+    "w": 8,
+    "h": 8
+  },
+  {
+    "index": 3,
+    "key": "shallowWater1",
+    "byteOffset": 192,
+    "w": 8,
+    "h": 8
+  },
+  {
+    "index": 4,
+    "key": "sand0",
+    "byteOffset": 256,
+    "w": 8,
+    "h": 8
+  },
+  {
+    "index": 5,
+    "key": "sand1",
+    "byteOffset": 320,
+    "w": 8,
+    "h": 8
+  },
+  {
+    "index": 6,
+    "key": "grassPlain",
+    "byteOffset": 384,
+    "w": 8,
+    "h": 8
+  },
+  {
+    "index": 7,
+    "key": "grassTuft",
+    "byteOffset": 448,
+    "w": 8,
+    "h": 8
+  },
+  {
+    "index": 8,
+    "key": "grassFlowerCream",
+    "byteOffset": 512,
+    "w": 8,
+    "h": 8
+  },
+  {
+    "index": 9,
+    "key": "grassFlowerWild",
+    "byteOffset": 576,
+    "w": 8,
+    "h": 8
+  },
+  {
+    "index": 10,
+    "key": "fertile0",
+    "byteOffset": 640,
+    "w": 8,
+    "h": 8
+  },
+  {
+    "index": 11,
+    "key": "fertile1",
+    "byteOffset": 704,
+    "w": 8,
+    "h": 8
+  },
+  {
+    "index": 12,
+    "key": "rockGround",
+    "byteOffset": 768,
+    "w": 8,
+    "h": 8
+  },
+  {
+    "index": 13,
+    "key": "roadCenter",
+    "byteOffset": 832,
+    "w": 8,
+    "h": 8
+  },
+  {
+    "index": 14,
+    "key": "farmStage0",
+    "byteOffset": 896,
+    "w": 8,
+    "h": 8
+  },
+  {
+    "index": 15,
+    "key": "farmStage1",
+    "byteOffset": 960,
+    "w": 8,
+    "h": 8
+  },
+  {
+    "index": 16,
+    "key": "farmStage2",
+    "byteOffset": 1024,
+    "w": 8,
+    "h": 8
+  },
+  {
+    "index": 17,
+    "key": "bridge",
+    "byteOffset": 1088,
+    "w": 8,
+    "h": 8
+  },
+  {
+    "index": 18,
+    "key": "moat0",
+    "byteOffset": 1152,
+    "w": 8,
+    "h": 8
+  },
+  {
+    "index": 19,
+    "key": "moat1",
+    "byteOffset": 1216,
+    "w": 8,
+    "h": 8
+  }
+]
