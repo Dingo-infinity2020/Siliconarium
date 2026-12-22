@@ -1,0 +1,6 @@
+{
+  "name": "像素生态文明 · Artix-7 FPGA 沙盒",
+  "description": "面向 Xilinx Artix-7 XC7A35T (1080p60) 的 640×360 2.5D 像素生态文明沙盒，严格 32 色索引调色板、8×8 瓦片与纯整数 LFSR 演化仿真。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
