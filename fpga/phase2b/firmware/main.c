@@ -62,16 +62,33 @@ extern void vdma_render_world(
     unsigned l_flash, unsigned l_zone,
     const uint8_t *ent_buf, unsigned ent_count,
     const uint8_t *part_buf, unsigned part_count,
+    const uint8_t *cart_buf, unsigned cart_count,
     unsigned pop, unsigned year, unsigned tribes, unsigned vitality,
     unsigned stone_total,
+    unsigned bridges, unsigned ships, unsigned carts_total,
     int auto_cam, unsigned speed_idx, int repro_locked, unsigned view_mode);
 static int g_m2_active = 0;
 static int32_t g_tribe_stone[MAX_TRIBES + 1];
 static uint8_t g_quarry_lvl[GRID_W * GRID_H];
+#define MAX_CARTS 16
+typedef struct {
+    uint8_t alive, tribe, cargo_type, timer;
+    int16_t x, y;
+    int8_t vx, vy;
+} CargoCart;
+static CargoCart g_carts[MAX_CARTS];
+static uint8_t g_cart_pkt[MAX_CARTS * 6];
+static unsigned g_bridge_count = 0;
+static unsigned g_shipyard_count = 0;
 static unsigned total_stone_stock(void) {
     int32_t sum = 0;
     for (int t = 1; t <= MAX_TRIBES; t++) sum += g_tribe_stone[t];
     return sum > 0 ? (unsigned)sum : 0u;
+}
+static unsigned total_carts_alive(void) {
+    unsigned n = 0;
+    for (int i = 0; i < MAX_CARTS; i++) if (g_carts[i].alive) n++;
+    return n;
 }
 static unsigned g_last_ent_cnt = 0;
 static unsigned g_last_part_cnt = 0;
@@ -3349,9 +3366,184 @@ static void project_and_publish(
     *out_map_hash = map_h;
 }
 
+static unsigned total_ships_alive(void) {
+    unsigned n = 0;
+    for (int id = 0; id < MAX_BOATS; id++) if (live.boat_alive[id]) n++;
+    return n;
+}
+
+static void update_engineering_v7(uint32_t tick, int cam_x, int cam_y, unsigned *out_cart_cnt) {
+    // 1. Multi-tile Stone Arch Bridges (BRG): span narrow straits (<=6 water tiles) when stone >= 20
+    if ((tick % 20u) == 5u) {
+        for (int t = 1; t <= MAX_TRIBES; t++) {
+            if (!live.tribe_active[t] || g_tribe_stone[t] < 20) continue;
+            int cx = live.tribe_cap_x[t], cy = live.tribe_cap_y[t];
+            int built = 0;
+            for (int dy = -12; dy <= 12 && !built; dy++) {
+                int y = cy + dy;
+                if (y < 2 || y >= GRID_H - 2) continue;
+                for (int dx = -12; dx <= 12 && !built; dx++) {
+                    int x = cx + dx;
+                    if (x < 2 || x >= GRID_W - 8) continue;
+                    int ci = y * GRID_W + x;
+                    if (live.terrain[ci] < 2u) continue;
+                    // Look east for 2..6 water tiles ending at land
+                    int span = 0;
+                    for (int s = 1; s <= 7; s++) {
+                        uint8_t tv = live.terrain[y * GRID_W + x + s];
+                        if (tv <= 1u && live.building[y * GRID_W + x + s] == 0) span++;
+                        else if (tv >= 2u && span >= 1 && span <= 6) {
+                            for (int k = 1; k <= span; k++) {
+                                int bi = y * GRID_W + x + k;
+                                live.building[bi] = BUILDING_BRIDGE;
+                                live.owner[bi] = (uint8_t)t;
+                                g_bridge_count++;
+                            }
+                            g_tribe_stone[t] -= 20;
+                            spawn_particle_raw((x + 1) * 8 + 4, y * 8 + 4, 0, -1, 10, 18);
+                            built = 1;
+                            break;
+                        } else break;
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Shipyards & Twin-Sail Galleons (SHP): max 3 docks/tribe, min spacing >= 6 tiles
+    if ((tick % 30u) == 10u) {
+        for (int t = 1; t <= MAX_TRIBES; t++) {
+            if (!live.tribe_active[t]) continue;
+            int cx = live.tribe_cap_x[t], cy = live.tribe_cap_y[t];
+            int t_docks = 0;
+            for (int dy = -20; dy <= 20; dy++) {
+                int yy = cy + dy; if (yy < 0 || yy >= GRID_H) continue;
+                for (int dx = -20; dx <= 20; dx++) {
+                    int xx = cx + dx; if (xx < 0 || xx >= GRID_W) continue;
+                    int idx = yy * GRID_W + xx;
+                    if (live.building[idx] == BUILDING_DOCK && live.owner[idx] == (uint8_t)t) t_docks++;
+                }
+            }
+            if (t_docks < 3 && g_tribe_stone[t] >= 12) {
+                int found_dock = 0;
+                for (int dy = -16; dy <= 16 && !found_dock; dy++) {
+                    int y = cy + dy;
+                    if (y < 2 || y >= GRID_H - 2) continue;
+                    for (int dx = -16; dx <= 16 && !found_dock; dx++) {
+                        int x = cx + dx;
+                        if (x < 2 || x >= GRID_W - 2) continue;
+                        int ci = y * GRID_W + x;
+                        if (live.terrain[ci] < 2u || live.building[ci] != 0) continue;
+                        // Enforce minimum Chebyshev spacing >= 6 from any existing dock
+                        int too_close = 0;
+                        for (int sy = y - 5; sy <= y + 5 && !too_close; sy++) {
+                            if (sy < 0 || sy >= GRID_H) continue;
+                            for (int sx = x - 5; sx <= x + 5; sx++) {
+                                if (sx < 0 || sx >= GRID_W) continue;
+                                if (live.building[sy * GRID_W + sx] == BUILDING_DOCK) { too_close = 1; break; }
+                            }
+                        }
+                        if (too_close) continue;
+                        int wx = -1, wy = -1;
+                        if (live.terrain[ci - 1] <= 1u) { wx = x - 1; wy = y; }
+                        else if (live.terrain[ci + 1] <= 1u) { wx = x + 1; wy = y; }
+                        else if (live.terrain[ci - GRID_W] <= 1u) { wx = x; wy = y - 1; }
+                        else if (live.terrain[ci + GRID_W] <= 1u) { wx = x; wy = y + 1; }
+                        if (wx >= 0) {
+                            live.building[ci] = BUILDING_DOCK;
+                            live.owner[ci] = (uint8_t)t;
+                            g_tribe_stone[t] -= 12;
+                            g_shipyard_count++;
+                            if (live.tribe_boats[t] < 3 && total_ships_alive() < 15u) {
+                                for (int bid = 0; bid < MAX_BOATS; bid++) {
+                                    if (!live.boat_alive[bid]) {
+                                        live.boat_alive[bid] = 1;
+                                        live.boat_tribe[bid] = (uint8_t)t;
+                                        live.boat_x[bid] = (int16_t)((wx << 4) + 8);
+                                        live.boat_y[bid] = (int16_t)((wy << 4) + 8);
+                                        live.boat_vx[bid] = 1;
+                                        live.boat_vy[bid] = 0;
+                                        live.boat_facing[bid] = 1;
+                                        live.boat_timer[bid] = 60;
+                                        live.tribe_boats[t]++;
+                                        break;
+                                    }
+                                }
+                            }
+                            found_dock = 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Road Cargo Carts (CRT): wooden wagons carrying stone/grain near tribe capitals
+    if ((tick % 16u) == 0u) {
+        for (int t = 1; t <= MAX_TRIBES; t++) {
+            if (!live.tribe_active[t]) continue;
+            int has_cart = 0;
+            for (int i = 0; i < MAX_CARTS; i++) {
+                if (g_carts[i].alive && g_carts[i].tribe == t) { has_cart++; }
+            }
+            if (has_cart < 2) {
+                for (int i = 0; i < MAX_CARTS; i++) {
+                    if (!g_carts[i].alive) {
+                        int cx = live.tribe_cap_x[t], cy = live.tribe_cap_y[t];
+                        g_carts[i].alive = 1;
+                        g_carts[i].tribe = (uint8_t)t;
+                        g_carts[i].cargo_type = (g_tribe_stone[t] > 0 && (i & 1) == 0) ? 1u : 2u;
+                        g_carts[i].x = (int16_t)(cx * 8 + ((i & 1) ? -12 : 12));
+                        g_carts[i].y = (int16_t)(cy * 8 + ((i & 1) ? 4 : -4));
+                        g_carts[i].vx = (i & 1) ? 1 : -1;
+                        g_carts[i].vy = 0;
+                        g_carts[i].timer = 64;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    unsigned vis_c = 0;
+    int cam_px_x = cam_x * 8, cam_px_y = cam_y * 8;
+    for (int i = 0; i < MAX_CARTS; i++) {
+        if (!g_carts[i].alive) continue;
+        if ((tick & 1u) == 0u) {
+            int nx = g_carts[i].x + g_carts[i].vx;
+            int ny = g_carts[i].y + g_carts[i].vy;
+            int tx = nx / 8, ty = ny / 8;
+            if (tx >= 1 && tx < GRID_W - 1 && ty >= 1 && ty < GRID_H - 1 &&
+                live.terrain[ty * GRID_W + tx] >= 2u) {
+                g_carts[i].x = (int16_t)nx;
+                g_carts[i].y = (int16_t)ny;
+            } else {
+                g_carts[i].vx = (int8_t)(-g_carts[i].vx);
+                g_carts[i].vy = (int8_t)(-g_carts[i].vy);
+            }
+            if (--g_carts[i].timer == 0) {
+                g_carts[i].vx = (int8_t)(-g_carts[i].vx);
+                g_carts[i].timer = 64;
+                g_carts[i].cargo_type = (g_carts[i].cargo_type == 1u) ? 2u : 1u;
+            }
+        }
+        int sx = g_carts[i].x - cam_px_x + 16;
+        int sy = g_carts[i].y - cam_px_y + 16;
+        if (sx >= 16 && sx < SCREEN_W + 16 && sy >= 16 && sy < SCREEN_H + 16) {
+            uint8_t *cp = g_cart_pkt + vis_c * 6u;
+            cp[0] = (uint8_t)(sx & 0xff); cp[1] = (uint8_t)((sx >> 8) & 0xff);
+            cp[2] = (uint8_t)(sy & 0xff); cp[3] = (uint8_t)((sy >> 8) & 0xff);
+            cp[4] = g_carts[i].tribe;
+            cp[5] = g_carts[i].cargo_type;
+            vis_c++;
+        }
+    }
+    *out_cart_cnt = vis_c;
+}
+
 int main(void) {
     board_init(); setvbuf(stdout, NULL, _IONBF, 0);
-    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M3_PLY2D_V6\r\n");
+    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M3_PLY2D_V7\r\n");
     JSRuntime *runtime = JS_NewRuntime();
     if (!runtime) { printf("FAULT runtime allocation\r\n"); return 1; }
     JS_SetMemoryLimit(runtime, 96 * 1024 * 1024); JS_SetMaxStackSize(runtime, 512 * 1024);
@@ -3439,6 +3631,10 @@ int main(void) {
             if (g_m2_active) {
                 unsigned l_flash = field_atom(ctx, world, atoms.lightningFlash);
                 unsigned l_zone = (unsigned)i32_atom(ctx, world, atoms.lightningZone);
+                unsigned cart_vis = 0;
+                update_engineering_v7(tick, g_last_cam_x, g_last_cam_y, &cart_vis);
+                unsigned ships_now = total_ships_alive();
+                unsigned carts_now = total_carts_alive();
                 vdma_render_world(
                     live.terrain, live.resource, live.amount, live.species,
                     live.building, live.owner, live.farm, live.territory, live.weather,
@@ -3447,19 +3643,21 @@ int main(void) {
                     l_flash, l_zone,
                     vis_packet + 10, g_last_ent_cnt,
                     vis_packet + 10 + g_last_ent_cnt * 6u, g_last_part_cnt,
+                    g_cart_pkt, cart_vis,
                     pop, year, tribes, vitality, total_stone_stock(),
+                    g_bridge_count, ships_now, carts_now,
                     g_auto_cam, speed_idx, repro_locked, view_mode);
-                if (!is_paused && (tick == 60u || tick == 240u || tick == 600u)) {
+                if (!is_paused && (tick == 60u || tick == 240u || tick == 600u || tick == 900u)) {
                     uint32_t vf = 0, vfull = 0, vdv = 0, vund = 0;
                     uint32_t pr = 0, pw = 0, pe = 0, px = 0, ph = 0, pwt = 0, pt = 0;
                     vdma_get_stats(&vf, &vfull, &vdv, &vund);
                     vdma_get_profile(&pr, &pw, &pe, &px, &ph, &pwt, &pt);
                     uint32_t fps_x10 = vdv ? (vf * 600u) / vdv : 0u;
-                    printf("M2 HUD STATS T=%lu VFRAMES=%lu FULL=%lu DVSYNC=%lu VDMA_FPS=%lu.%lu UND=%lu TO=%lu TUPD=%lu STN=%u\r\n",
+                    printf("M2 HUD STATS T=%lu VFRAMES=%lu FULL=%lu DVSYNC=%lu VDMA_FPS=%lu.%lu UND=%lu TO=%lu TUPD=%lu STN=%u BRG=%u SHP=%u DOCK=%u CRT=%u\r\n",
                         (unsigned long)tick, (unsigned long)vf, (unsigned long)vfull,
                         (unsigned long)vdv, (unsigned long)(fps_x10 / 10u), (unsigned long)(fps_x10 % 10u),
                         (unsigned long)vund, (unsigned long)vdma_get_timeouts(), (unsigned long)pt,
-                        total_stone_stock());
+                        total_stone_stock(), g_bridge_count, ships_now, g_shipyard_count, carts_now);
                     printf("VDMA PROF T=%lu WAIT=%lu REST=%lu WATER=%lu ENT=%lu WX=%lu HUD=%lu\r\n",
                         (unsigned long)tick, (unsigned long)pwt, (unsigned long)pr, (unsigned long)pw,
                         (unsigned long)pe, (unsigned long)px, (unsigned long)ph);

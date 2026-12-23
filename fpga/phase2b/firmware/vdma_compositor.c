@@ -802,9 +802,33 @@ static void draw_terrain_cell_to_base(uint16_t *fb, uint32_t *fb32, const uint16
                                       int tx, int ty, int wx, int wy,
                                       unsigned frame, unsigned wphase, int eclipse) {
     if (bv == 11u) {
-        // Bridge (tile 17) has 6 transparent corner pixels -> draw water underneath first!
+        // V7 Multi-tile Stone Arch Bridge: water underneath, piers, arch shadow & parapets
         draw_water_tile_fx(fb, terrain, weather, tv, 0u, tx, ty, wx, wy, wphase, eclipse);
-        draw_tile_overlay_transparent(fb, pal, tx, ty, 17u);
+        int base_row = ty * 8;
+        int max_r = (base_row + 8 > HUD_Y) ? (HUD_Y - base_row) : 8;
+        int bx = tx * 8;
+        unsigned ci = (unsigned)(wy * GRID_W + wx);
+        uint16_t deck = pal[116];
+        uint16_t curb = pal[119];
+        uint16_t rail = pal[113];
+        uint16_t shd  = pal[112];
+        // Horizontal stone arch deck + top/bottom stone parapets + water shadow underneath
+        (void)ci;
+        for (int c = 0; c < 8; c++) {
+            if (max_r > 0) fb[base_row * (int)VDMA_W + bx + c] = curb;
+            if (max_r > 1) fb[(base_row + 1) * (int)VDMA_W + bx + c] = rail;
+            if (max_r > 2) fb[(base_row + 2) * (int)VDMA_W + bx + c] = ((c & 3) == 0) ? curb : deck;
+            if (max_r > 3) fb[(base_row + 3) * (int)VDMA_W + bx + c] = deck;
+            if (max_r > 4) fb[(base_row + 4) * (int)VDMA_W + bx + c] = ((c & 3) == 2) ? curb : deck;
+            if (max_r > 5) fb[(base_row + 5) * (int)VDMA_W + bx + c] = rail;
+            if (max_r > 6) fb[(base_row + 6) * (int)VDMA_W + bx + c] = (c == 0 || c == 7) ? rail : shd;
+            if (max_r > 7) fb[(base_row + 7) * (int)VDMA_W + bx + c] = shadow565_soft(fb[(base_row + 7) * (int)VDMA_W + bx + c]);
+        }
+        // Subtle stone arch cutout shadow under mid-span
+        if (max_r > 6) {
+            fb[(base_row + 6) * (int)VDMA_W + bx + 3] = pal[0];
+            fb[(base_row + 6) * (int)VDMA_W + bx + 4] = pal[0];
+        }
     } else if (bv == 1u) {
         // Road (tile 13) has 32 transparent border pixels -> draw underlying ground first!
         unsigned bg_tidx = terrain_tile_index(tv, 0u, fg, wx, wy, frame);
@@ -1153,10 +1177,55 @@ static void draw_hud_line_diff(uint16_t *fb, int y0, const char *str, char *cach
     }
 }
 
+static void draw_cargo_cart_oam(uint16_t *fb, int sx, int sy, unsigned cargo_type,
+                                unsigned tribe, int max_y, DirtyRect *dr) {
+    // Crisp 7x5 wooden cargo cart with ink wheels, timber bed & visible stone/grain load
+    int x0 = sx - 3, y0 = sy - 4;
+    if (x0 < 0 || x0 + 7 > (int)VDMA_W || y0 < 0 || y0 + 5 > max_y) return;
+    uint16_t ink   = g_pal565[0];
+    uint16_t wood  = g_pal565[124];
+    uint16_t cargo = (cargo_type == 1u) ? g_pal565[118] : g_pal565[148]; // stone or grain
+    uint16_t flag  = (tribe > 0u && tribe < 7u) ? g_dye565[tribe * 4u + 0u] : g_pal565[20];
+    draw_contact_shadow(fb, sx, sy, 4, max_y, dr);
+    // Row 0: cargo mound + small tribe flag
+    fb[(y0 + 0) * (int)VDMA_W + x0 + 1] = cargo;
+    fb[(y0 + 0) * (int)VDMA_W + x0 + 2] = cargo;
+    fb[(y0 + 0) * (int)VDMA_W + x0 + 3] = cargo;
+    fb[(y0 + 0) * (int)VDMA_W + x0 + 4] = flag;
+    // Row 1: upper cargo / bed edge
+    for (int c = 0; c < 6; c++) fb[(y0 + 1) * (int)VDMA_W + x0 + c] = (c == 0 || c == 5) ? ink : cargo;
+    // Row 2: timber wagon bed
+    for (int c = 0; c < 7; c++) fb[(y0 + 2) * (int)VDMA_W + x0 + c] = (c == 0 || c == 6) ? ink : wood;
+    // Row 3-4: dark spoked wheels
+    fb[(y0 + 3) * (int)VDMA_W + x0 + 1] = ink;
+    fb[(y0 + 3) * (int)VDMA_W + x0 + 2] = wood;
+    fb[(y0 + 3) * (int)VDMA_W + x0 + 4] = wood;
+    fb[(y0 + 3) * (int)VDMA_W + x0 + 5] = ink;
+    fb[(y0 + 4) * (int)VDMA_W + x0 + 1] = ink;
+    fb[(y0 + 4) * (int)VDMA_W + x0 + 5] = ink;
+    if (dr) {
+        if (dr->x1 <= dr->x0) {
+            dr->x0 = (int16_t)x0; dr->y0 = (int16_t)y0;
+            dr->x1 = (int16_t)(x0 + 7); dr->y1 = (int16_t)(y0 + 5);
+        } else {
+            if (x0 < dr->x0) dr->x0 = (int16_t)x0;
+            if (y0 < dr->y0) dr->y0 = (int16_t)y0;
+            if (x0 + 7 > dr->x1) dr->x1 = (int16_t)(x0 + 7);
+            if (y0 + 5 > dr->y1) dr->y1 = (int16_t)(y0 + 5);
+        }
+    }
+}
+
+static inline int bldg_ptr_safe_check(const uint8_t *terrain, int y, int x, uint8_t bv) {
+    (void)terrain; (void)y; (void)x; (void)bv;
+    return 0;
+}
+
 static void draw_hud_bar(uint16_t *fb, unsigned back_bank, int force_redraw,
                          uint32_t tick, unsigned pop, unsigned year,
                          unsigned tribes, unsigned stage, unsigned vitality,
                          unsigned stone_total,
+                         unsigned bridges, unsigned ships, unsigned carts,
                          int auto_cam, unsigned speed_idx, int repro_locked,
                          unsigned view_mode, unsigned cam_wx) {
     static const char *const spd_names[5] = { "1X", "2X", "4X", "8X", "PAUSE" };
@@ -1165,15 +1234,21 @@ static void draw_hud_bar(uint16_t *fb, unsigned back_bank, int force_redraw,
     char line1[97];
     char line2[97];
     int p1 = 0;
-    p1 = hud_append_str(line1, p1, "SILICONARIUM | PLY2D | VIEW:", 0);
+    p1 = hud_append_str(line1, p1, "SILICONARIUM | VIEW:", 0);
     p1 = hud_append_str(line1, p1, view_names[view_mode & 3u], 5);
-    p1 = hud_append_str(line1, p1, " | WX:", 0);
+    p1 = hud_append_str(line1, p1, " WX:", 0);
     p1 = hud_append_str(line1, p1, wx_names[cam_wx < 5u ? cam_wx : 0u], 4);
-    p1 = hud_append_str(line1, p1, " | CAM:", 0);
-    p1 = hud_append_str(line1, p1, auto_cam ? "AUTO" : "FIXED", 5);
-    p1 = hud_append_str(line1, p1, " | SPD:", 0);
+    p1 = hud_append_str(line1, p1, " CAM:", 0);
+    p1 = hud_append_str(line1, p1, auto_cam ? "AUTO" : "FIXD", 4);
+    p1 = hud_append_str(line1, p1, " SPD:", 0);
     p1 = hud_append_str(line1, p1, spd_names[speed_idx < 5u ? speed_idx : 0u], 5);
-    if (repro_locked) p1 = hud_append_str(line1, p1, " [LOCK]", 0);
+    p1 = hud_append_str(line1, p1, "  B:", 0);
+    p1 = hud_append_u32(line1, p1, bridges, 2);
+    p1 = hud_append_str(line1, p1, " S:", 0);
+    p1 = hud_append_u32(line1, p1, ships, 2);
+    p1 = hud_append_str(line1, p1, " C:", 0);
+    p1 = hud_append_u32(line1, p1, carts, 2);
+    if (repro_locked) p1 = hud_append_str(line1, p1, " [LCK]", 0);
     line1[p1] = 0;
 
     int p2 = 0;
@@ -1229,8 +1304,10 @@ void vdma_render_world(
     unsigned l_flash, unsigned l_zone,
     const uint8_t *ent_buf, unsigned ent_count,
     const uint8_t *part_buf, unsigned part_count,
+    const uint8_t *cart_buf, unsigned cart_count,
     unsigned pop, unsigned year, unsigned tribes, unsigned vitality,
     unsigned stone_total,
+    unsigned bridges, unsigned ships, unsigned carts_total,
     int auto_cam, unsigned speed_idx, int repro_locked, unsigned view_mode) {
     if (!g_atlas_ok) return;
     volatile uint32_t *vdma = (volatile uint32_t *)VDMA_BASE;
@@ -1447,6 +1524,23 @@ void vdma_render_world(
         }
     }
 
+    // 3b. Draw road cargo carts (V7 lightweight OAM wooden wagons carrying stone/grain)
+    if (!is_global && cart_buf) {
+        for (unsigned i = 0; i < cart_count; i++) {
+            const uint8_t *cp = cart_buf + i * 6u;
+            int sx = (int)(cp[0] | ((unsigned)cp[1] << 8)) - 16;
+            int sy = (int)(cp[2] | ((unsigned)cp[3] << 8)) - 16;
+            unsigned tribe = cp[4] & 7u;
+            unsigned ctype = cp[5] & 3u;
+            DirtyRect dr = { 0, 0, 0, 0 };
+            draw_cargo_cart_oam(fb, sx, sy, ctype, tribe, HUD_Y, &dr);
+            if (dr.x1 > dr.x0 && dr.y1 > dr.y0) {
+                if (!did_full) dcache_flush_rect(back_addr, dr.x0, dr.y0, dr.x1, dr.y1);
+                if (new_cnt < MAX_RECTS) g_prev_rects[back_bank][new_cnt++] = dr;
+            }
+        }
+    }
+
     // 4. Draw particles (2x1 dots)
     for (unsigned i = 0; i < part_count; i++) {
         const uint8_t *p = part_buf + i * 3u;
@@ -1524,7 +1618,7 @@ void vdma_render_world(
     g_prof_wx += prof_delta(tp_wx0, tp_hud0);
 
     // 5. Crisp 18px bottom HUD bar (cached per bank; only flushes DDR3 when text/color changes).
-    draw_hud_bar(fb, back_bank, did_full, tick, pop, year, tribes, tree_stage, vitality, stone_total, auto_cam, speed_idx, repro_locked, view_mode, cam_wx);
+    draw_hud_bar(fb, back_bank, did_full, tick, pop, year, tribes, tree_stage, vitality, stone_total, bridges, ships, carts_total, auto_cam, speed_idx, repro_locked, view_mode, cam_wx);
     g_prof_hud += prof_delta(tp_hud0, prof_ticks_now());
 
     vdma[0] = 0x3u; // enable + tear-free vblank page flip

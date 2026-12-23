@@ -425,6 +425,46 @@ const ANIMAL_SPRITES = {
   ], ANIMAL_LEGEND),
 };
 
+// V7 High-readability 12x10 Twin-Sail Merchant Galleons (replace boat0/1 at 40,41)
+const SHIP_LEGEND = {
+  'K': 0,    // 1px dark ink outline
+  'W': 124,  // warm oak hull plank
+  'w': 121,  // shaded lower hull
+  'S': 142,  // bright ivory billowing sail
+  's': 138,  // warm sail fold shadow
+  'D': 0xf0, // tribe primary dye pennant
+  'b': 0xf2, // tribe highlight pennant
+  'C': 174,  // bow seafoam splash
+  'M': 120,  // dark mast
+};
+
+const SHIP_SPRITES = {
+  40: parseSpriteAscii([ // galleon0 (12x10 twin-sail ocean ship)
+    '...KbbK.....',
+    '...KDDM..K..',
+    '..KSSSMKSSK.',
+    '..KsssMKssK.',
+    '.KSSSSMKSSK.',
+    '..KKKKMKKK..',
+    'KWWWWWWWWWWK',
+    'KwwwwwwwwwwK',
+    '.KKKwwwwKKK.',
+    '..C..CC..C..',
+  ], SHIP_LEGEND),
+  41: parseSpriteAscii([ // galleon1 (12x10 gentle sail swell)
+    '....KbbK....',
+    '...KDDM..K..',
+    '..KSSSMKSSK.',
+    '..KSSsMKsSK.',
+    '.KSSSSMKSSK.',
+    '..KKKKMKKK..',
+    'KWWWWWWWWWWK',
+    'KwwwwwwwwwwK',
+    '.KKKwwwwKKK.',
+    '.C..C..C..C.',
+  ], SHIP_LEGEND),
+};
+
 // V5 Natural Tree Proportions (larger & fuller than V4 while keeping 8x10 chibi NPCs crisp)
 const TREE_RESIZE = {
   19: [7, 9],    // treeSapling
@@ -462,6 +502,10 @@ for (const s of spriteMeta) {
     const an = ANIMAL_SPRITES[s.index];
     w = an.w; h = an.h; ax = Math.floor(w / 2); ay = h - 1;
     pix = an.pixels.slice();
+  } else if (s.index in SHIP_SPRITES) {
+    const sh = SHIP_SPRITES[s.index];
+    w = sh.w; h = sh.h; ax = Math.floor(w / 2); ay = h - 2;
+    pix = sh.pixels.slice();
   } else if (s.index in TREE_RESIZE) {
     const [dw, dh] = TREE_RESIZE[s.index];
     pix = downsampleSprite(pix, w, h, dw, dh, true);
