@@ -5229,6 +5229,39 @@ export class SimWorld {
     }
     this.boatCount = boats;
 
+    const ecoScore = this.recomputeMapCounts();
+    const fires = this.activeFires;
+
+    // Resource-driven Natural Ecological Carrying Capacity (covers ALL living beings: humans + wildlife!)
+    let ecoCap = ecoScore >> 5;
+    if (this.greatDroughtTimer > 0) ecoCap -= ecoCap >> 2;
+    if (this.locustActive) ecoCap -= ecoCap >> 3;
+    ecoCap -= fires * 2;
+    this.ecologicalCapacity = Math.max(80, Math.min(MAX_NPCS + MAX_ANIMALS, ecoCap));
+    this.totalCreatures = pop + deer + wolves + dogs + fish;
+    this.ecologicalLoadPct = Math.min(
+      250,
+      Math.floor((this.totalCreatures * 100) / Math.max(1, this.ecologicalCapacity))
+    );
+
+    let anyRival = false;
+    for (let t = 1; t <= this.activeTribeCount; t++) {
+      this.tribeHousingCap[t] =
+        Math.max(1, this.tribeTotems[t]) * SIM_RULES.baseHousingPerTotem +
+        this.tribeHouses[t] * SIM_RULES.housingPerHouse +
+        this.tribeHalls[t] * SIM_RULES.housingPerHall +
+        this.tribeCastles[t] * SIM_RULES.housingPerCastle;
+      for (let o = t + 1; o <= this.activeTribeCount; o++) {
+        if (this.getDiplomacy(t as TribeId, o as TribeId) === DiplomacyState.RIVAL) {
+          anyRival = true;
+        }
+      }
+    }
+    this.worldAtPeace = !anyRival;
+  }
+
+  /** Scan renderable map cells and update civilization and ecology counters. */
+  private recomputeMapCounts(): number {
     let fires = 0;
     let castles = 0;
     let moats = 0;
@@ -5309,33 +5342,7 @@ export class SimWorld {
     this.totalColosseums = colosseums;
     this.totalShrines = shrines;
     this.totalBridges = bridges;
-
-    // Resource-driven Natural Ecological Carrying Capacity (covers ALL living beings: humans + wildlife!)
-    let ecoCap = ecoScore >> 5;
-    if (this.greatDroughtTimer > 0) ecoCap -= ecoCap >> 2;
-    if (this.locustActive) ecoCap -= ecoCap >> 3;
-    ecoCap -= fires * 2;
-    this.ecologicalCapacity = Math.max(80, Math.min(MAX_NPCS + MAX_ANIMALS, ecoCap));
-    this.totalCreatures = pop + deer + wolves + dogs + fish;
-    this.ecologicalLoadPct = Math.min(
-      250,
-      Math.floor((this.totalCreatures * 100) / Math.max(1, this.ecologicalCapacity))
-    );
-
-    let anyRival = false;
-    for (let t = 1; t <= this.activeTribeCount; t++) {
-      this.tribeHousingCap[t] =
-        Math.max(1, this.tribeTotems[t]) * SIM_RULES.baseHousingPerTotem +
-        this.tribeHouses[t] * SIM_RULES.housingPerHouse +
-        this.tribeHalls[t] * SIM_RULES.housingPerHall +
-        this.tribeCastles[t] * SIM_RULES.housingPerCastle;
-      for (let o = t + 1; o <= this.activeTribeCount; o++) {
-        if (this.getDiplomacy(t as TribeId, o as TribeId) === DiplomacyState.RIVAL) {
-          anyRival = true;
-        }
-      }
-    }
-    this.worldAtPeace = !anyRival;
+    return ecoScore;
   }
 
   public getYear(): number {

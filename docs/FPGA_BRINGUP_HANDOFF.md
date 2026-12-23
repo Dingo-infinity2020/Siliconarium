@@ -2,6 +2,13 @@
 
 本文档面向接手本仓库进行 **Vivado 工程创建、RTL/混合架构实现、约束锁定与板级验证** 的本地工程 Agent 与 FPGA 开发者。所有硬件参数与引脚均已与开发板官方手册 `public/assets/aistudio/AX7035B_UG_1f855b43.pdf` 逐一核对。
 
+### 2026-12-23 实板交接状态
+
+- [Phase 0](../fpga/phase0/README.md) 基础外设、HDMI 彩条和复位通过；[Phase 1](../fpga/phase1/README.md) 静态地图、四种视图和数码管通过。当前实际 HDMI 模式为 1280×720@60 Hz。
+- [Phase 2A](../fpga/phase2/README.md) 完成动态地图 BRAM、串口传输、LFSR 及独立地图校验，上板通过 21 个更新状态。
+- [Phase 2B](../fpga/phase2b/README.md) 将原始仿真规则部署到 MicroBlaze + DDR3 上，通过嵌入式 QuickJS 和原生 C 地图计算自主运行。JTAG 一次性加载 bitstream 和 ELF 后，PC 只读取串口，不参与演化。实板 tick 0～600 的 122 个状态及四组黄金向量均匹配；KEY4 局部视图和运行中的物理 RESET 通过。
+- 当前 FPGA 软核保持自主运行。构建与实测记录位于本机 `build/phase2b/`，源代码和复现步骤见 Phase 2B README。15 Hz 目标性能、自动导播、软核按键控制、新种子生成和 QSPI 断电自启动尚待后续接手。当前配置是易失性的，断电后需重新下载 bitstream 和 ELF。
+
 ---
 
 ## 一、目标板卡硬件规格速查（ALINX AX7035B）

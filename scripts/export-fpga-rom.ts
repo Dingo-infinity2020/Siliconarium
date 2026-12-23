@@ -1,17 +1,16 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  BuildingType,
   DEFAULT_SEED,
   GRID_CELLS,
   GRID_H,
   GRID_W,
   LFSR_POLY_MASK,
-  ResourceType,
   WORLD_STYLE_NAMES,
 } from '../src/sim/constants';
 import { Lfsr32, formatSeedHex, parseSeedHex } from '../src/sim/lfsr';
 import { SimWorld } from '../src/sim/world';
+import { packFpgaCell } from '../src/sim/fpgaMap';
 import { PALETTE_32 } from '../src/render/palette';
 import { SPRITES_25D, Sprite25DKey, TILES_8X8, TileKey } from '../src/render/tiles';
 import { getGlyph5x7 } from '../src/render/font5x7';
@@ -122,42 +121,7 @@ writeFileSync(join(outDir, 'font5x7_ascii.mem'), fontBytes.join('\n') + '\n', 'u
 const world = new SimWorld(seed);
 const worldLines: string[] = new Array(GRID_CELLS);
 for (let i = 0; i < GRID_CELLS; i++) {
-  const terrain = BigInt(world.terrain[i] & 0x7);
-  const elev = BigInt(world.elevation[i] & 0x7);
-  const resType = BigInt(world.resourceType[i] & 0x7);
-  const resAmt = BigInt(Math.min(15, world.resourceAmt[i]) & 0xf);
-  const treeSp = BigInt(world.treeSpecies[i] & 0x3);
-  const bldg = BigInt(world.building[i] & 0x1f);
-  const own = BigInt(world.owner[i] & 0x7);
-  const terr = BigInt(world.territory[i] & 0x7);
-  const terrStr = BigInt((world.territoryStr[i] >> 4) & 0xf);
-  const fire = BigInt(Math.min(7, world.tileFire[i]) & 0x7);
-  const stageOrGrowth = BigInt(
-    world.building[i] === BuildingType.FARM
-      ? Math.min(15, world.farmGrowth[i]) & 0xf
-      : world.resourceType[i] === ResourceType.TREE
-        ? world.getTreeStageAt(i) & 0x3
-        : 0
-  );
-  const decor = BigInt(world.decorVariant[i] & 0x3);
-  const roadFlag = BigInt(world.roadWear[i] >= 10 ? 1 : 0);
-
-  const word40 =
-    terrain |
-    (elev << 3n) |
-    (resType << 6n) |
-    (resAmt << 9n) |
-    (treeSp << 13n) |
-    (bldg << 15n) |
-    (own << 20n) |
-    (terr << 23n) |
-    (terrStr << 26n) |
-    (fire << 30n) |
-    (stageOrGrowth << 33n) |
-    (decor << 37n) |
-    (roadFlag << 39n);
-
-  worldLines[i] = word40.toString(16).toUpperCase().padStart(10, '0');
+  worldLines[i] = packFpgaCell(world, i).toString(16).toUpperCase().padStart(10, '0');
 }
 writeFileSync(join(outDir, `initial_world_${seedHex}.mem`), worldLines.join('\n') + '\n', 'utf8');
 
