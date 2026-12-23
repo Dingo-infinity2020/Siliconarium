@@ -57,13 +57,22 @@ extern void vdma_render_world(
     const uint8_t *terrain, const uint8_t *res, const uint8_t *amt,
     const uint8_t *species, const uint8_t *bldg, const uint8_t *owner,
     const uint8_t *farm_growth, const uint8_t *territory, const uint8_t *weather,
+    const uint8_t *quarry,
     int cam_x, int cam_y, unsigned tree_stage, unsigned tick, int eclipse,
     unsigned l_flash, unsigned l_zone,
     const uint8_t *ent_buf, unsigned ent_count,
     const uint8_t *part_buf, unsigned part_count,
     unsigned pop, unsigned year, unsigned tribes, unsigned vitality,
+    unsigned stone_total,
     int auto_cam, unsigned speed_idx, int repro_locked, unsigned view_mode);
 static int g_m2_active = 0;
+static int32_t g_tribe_stone[MAX_TRIBES + 1];
+static uint8_t g_quarry_lvl[GRID_W * GRID_H];
+static unsigned total_stone_stock(void) {
+    int32_t sum = 0;
+    for (int t = 1; t <= MAX_TRIBES; t++) sum += g_tribe_stone[t];
+    return sum > 0 ? (unsigned)sum : 0u;
+}
 static unsigned g_last_ent_cnt = 0;
 static unsigned g_last_part_cnt = 0;
 static int g_last_cam_x = 0, g_last_cam_y = 0, g_last_eclipse = 0;
@@ -2032,7 +2041,26 @@ static JSValue update_npcs_c(JSContext *ctx, JSValueConst world, int argc, JSVal
                 spawn_particle_raw(tx * 8 + 4, ty * 8 + 4, 0, -1, 6, 14);
             }
         }
-        // 3.E Reproduction
+        // 3.D2 Quarrying stone at mountain/rock foothills (terraces terrain & builds tribe stone stock)
+        if ((role == 1u || role == 0u) && live.npc_sick[id] == 0 && ((tick + (uint32_t)id) & 7u) == 0u) {
+            int q_found = -1;
+            int dirs[4][2] = {{0,0},{1,0},{-1,0},{0,1}};
+            for (int k = 0; k < 4; k++) {
+                int qx = tx + dirs[k][0], qy = ty + dirs[k][1];
+                if (qx < 0 || qx >= GRID_W || qy < 0 || qy >= GRID_H) continue;
+                int qi = qy * GRID_W + qx;
+                if (live.building[qi] == 0 && (live.terrain[qi] >= 4u || live.resource[qi] == 3u)) {
+                    q_found = qi;
+                    break;
+                }
+            }
+            if (q_found >= 0) {
+                if (g_quarry_lvl[q_found] < 3u) g_quarry_lvl[q_found]++;
+                g_tribe_stone[tribe]++;
+                spawn_particle_raw((q_found % GRID_W) * 8 + 4, (q_found / GRID_W) * 8 + 4, 0, -1, 6, 18);
+            }
+        }
+        // 3.E Reproduction (Dynamic carrying-capacity curve: prevents extinction at low pop, slows near cap)
         int breed_cut = 96 - (g_brd - 7) * 3;
         int eco_ok = eco_load < 75 ? 1 : (eco_load < 95 ? (lfsr_next_bits_raw(1) == 0) : (eco_load < 112 ? (lfsr_next_bits_raw(3) == 0) : 0));
         int shelter_ok = (live.tribe_pop[tribe] <= live.tribe_housing_cap[tribe] + 6) || (lfsr_next_bits_raw(1) == 0);
@@ -2040,10 +2068,30 @@ static JSValue update_npcs_c(JSContext *ctx, JSValueConst world, int argc, JSVal
             live.npc_cooldown[id] == 0 && live.npc_hunger[id] < breed_cut && total_pop < MAX_NPCS) {
             int mate = find_nearby_mate_c(id, tx, ty, tribe);
             if (mate != -1 && live.npc_age[mate] >= NPC_CHILD_AGE_TICKS) {
-                // ~1/3 natural birth rate: 1/3 chance to conceive per 175-tick cycle, 2/3 wait full cooldown.
-                if (lfsr_next_range_raw(3) != 0) {
-                    live.npc_cooldown[id] = 175;
-                    live.npc_cooldown[mate] = 175;
+                int cap = live.tribe_housing_cap[tribe] * 2 + 24;
+                if (cap < 36) cap = 36;
+                int low_pop = (total_pop < 20) || (total_pop * 100 < cap * 40);
+                int conceive = 0;
+                uint8_t cd_ok = 130, cd_fail = 45;
+                if (low_pop) {
+                    conceive = 1;
+                    cd_ok = 85;
+                } else if (total_pop * 100 < cap * 80) {
+                    conceive = (lfsr_next_range_raw(3) != 0); // ~2/3 steady growth
+                    cd_ok = 130;
+                    cd_fail = 45;
+                } else if (total_pop < cap) {
+                    conceive = (lfsr_next_range_raw(3) == 0); // ~1/3 tapering near cap
+                    cd_ok = 175;
+                    cd_fail = 90;
+                } else {
+                    conceive = (lfsr_next_range_raw(6) == 0); // ~1/6 saturated
+                    cd_ok = 175;
+                    cd_fail = 120;
+                }
+                if (!conceive) {
+                    live.npc_cooldown[id] = cd_fail;
+                    live.npc_cooldown[mate] = cd_fail;
                 } else {
                     uint16_t cg = mutate_genes_c(live.npc_genes[id], live.npc_genes[mate]);
                     unsigned cr = pick_role_from_genes_c(cg, trait);
@@ -2051,8 +2099,8 @@ static JSValue update_npcs_c(JSContext *ctx, JSValueConst world, int argc, JSVal
                     if (cid != -1) {
                         int nh = live.npc_hunger[id] + 45;
                         live.npc_hunger[id] = (uint8_t)(nh > 255 ? 255 : nh);
-                        live.npc_cooldown[id] = 175;
-                        live.npc_cooldown[mate] = 175;
+                        live.npc_cooldown[id] = cd_ok;
+                        live.npc_cooldown[mate] = cd_ok;
                         live.tribe_pop[tribe]++;
                         total_pop++;
                         live.tribe_births[tribe]++;
@@ -3303,7 +3351,7 @@ static void project_and_publish(
 
 int main(void) {
     board_init(); setvbuf(stdout, NULL, _IONBF, 0);
-    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M3_PLY2D_V5\r\n");
+    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M3_PLY2D_V6\r\n");
     JSRuntime *runtime = JS_NewRuntime();
     if (!runtime) { printf("FAULT runtime allocation\r\n"); return 1; }
     JS_SetMemoryLimit(runtime, 96 * 1024 * 1024); JS_SetMaxStackSize(runtime, 512 * 1024);
@@ -3394,21 +3442,24 @@ int main(void) {
                 vdma_render_world(
                     live.terrain, live.resource, live.amount, live.species,
                     live.building, live.owner, live.farm, live.territory, live.weather,
+                    g_quarry_lvl,
                     g_last_cam_x, g_last_cam_y, stage, tick, g_last_eclipse,
                     l_flash, l_zone,
                     vis_packet + 10, g_last_ent_cnt,
                     vis_packet + 10 + g_last_ent_cnt * 6u, g_last_part_cnt,
-                    pop, year, tribes, vitality, g_auto_cam, speed_idx, repro_locked, view_mode);
+                    pop, year, tribes, vitality, total_stone_stock(),
+                    g_auto_cam, speed_idx, repro_locked, view_mode);
                 if (!is_paused && (tick == 60u || tick == 240u || tick == 600u)) {
                     uint32_t vf = 0, vfull = 0, vdv = 0, vund = 0;
                     uint32_t pr = 0, pw = 0, pe = 0, px = 0, ph = 0, pwt = 0, pt = 0;
                     vdma_get_stats(&vf, &vfull, &vdv, &vund);
                     vdma_get_profile(&pr, &pw, &pe, &px, &ph, &pwt, &pt);
                     uint32_t fps_x10 = vdv ? (vf * 600u) / vdv : 0u;
-                    printf("M2 HUD STATS T=%lu VFRAMES=%lu FULL=%lu DVSYNC=%lu VDMA_FPS=%lu.%lu UND=%lu TO=%lu TUPD=%lu\r\n",
+                    printf("M2 HUD STATS T=%lu VFRAMES=%lu FULL=%lu DVSYNC=%lu VDMA_FPS=%lu.%lu UND=%lu TO=%lu TUPD=%lu STN=%u\r\n",
                         (unsigned long)tick, (unsigned long)vf, (unsigned long)vfull,
                         (unsigned long)vdv, (unsigned long)(fps_x10 / 10u), (unsigned long)(fps_x10 % 10u),
-                        (unsigned long)vund, (unsigned long)vdma_get_timeouts(), (unsigned long)pt);
+                        (unsigned long)vund, (unsigned long)vdma_get_timeouts(), (unsigned long)pt,
+                        total_stone_stock());
                     printf("VDMA PROF T=%lu WAIT=%lu REST=%lu WATER=%lu ENT=%lu WX=%lu HUD=%lu\r\n",
                         (unsigned long)tick, (unsigned long)pwt, (unsigned long)pr, (unsigned long)pw,
                         (unsigned long)pe, (unsigned long)px, (unsigned long)ph);

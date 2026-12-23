@@ -757,8 +757,47 @@ static void draw_tile_overlay_transparent(uint16_t *fb, const uint16_t *pal,
     }
 }
 
+static uint8_t g_elev[GRID_W * GRID_H];
+static uint8_t g_elev_valid = 0;
+
+static void build_elevation_field(const uint8_t *terrain) {
+    for (int wy = 0; wy < GRID_H; wy++) {
+        for (int wx = 0; wx < GRID_W; wx++) {
+            int ci = wy * GRID_W + wx;
+            uint8_t tv = terrain[ci];
+            unsigned n = (hash2d(wx + 41, wy + 29) & 15u);
+            unsigned e;
+            if (tv == 0u) e = 12u + (n & 7u);
+            else if (tv == 1u) e = 44u + (n & 15u);
+            else if (tv == 2u) e = 72u + (n & 15u);
+            else if (tv == 3u) {
+                int near_w = (wx > 0 && terrain[ci - 1] <= 1u) || (wx + 1 < GRID_W && terrain[ci + 1] <= 1u) ||
+                             (wy > 0 && terrain[ci - GRID_W] <= 1u) || (wy + 1 < GRID_H && terrain[ci + GRID_W] <= 1u);
+                int near_h = (wx > 0 && terrain[ci - 1] >= 4u) || (wx + 1 < GRID_W && terrain[ci + 1] >= 4u) ||
+                             (wy > 0 && terrain[ci - GRID_W] >= 4u) || (wy + 1 < GRID_H && terrain[ci + GRID_W] >= 4u);
+                e = near_w ? (92u + (n & 7u)) : (near_h ? (124u + (n & 11u)) : (106u + n));
+            } else if (tv == 4u) {
+                int interior = (wx > 0 && terrain[ci - 1] >= 4u) && (wx + 1 < GRID_W && terrain[ci + 1] >= 4u) &&
+                               (wy > 0 && terrain[ci - GRID_W] >= 4u) && (wy + 1 < GRID_H && terrain[ci + GRID_W] >= 4u);
+                e = interior ? (172u + (n & 15u)) : (144u + (n & 15u));
+            } else {
+                int interior = (wx > 0 && terrain[ci - 1] >= 5u) && (wx + 1 < GRID_W && terrain[ci + 1] >= 5u) &&
+                               (wy > 0 && terrain[ci - GRID_W] >= 5u) && (wy + 1 < GRID_H && terrain[ci + GRID_W] >= 5u);
+                e = interior ? (228u + (n & 15u)) : (198u + (n & 15u));
+            }
+            g_elev[ci] = (uint8_t)(e > 255u ? 255u : e);
+        }
+    }
+    g_elev_valid = 1;
+}
+
+static inline uint8_t elev_band(uint8_t e) {
+    return (uint8_t)(e >> 5);
+}
+
 static void draw_terrain_cell_to_base(uint16_t *fb, uint32_t *fb32, const uint16_t *pal,
                                       const uint8_t *terrain, const uint8_t *weather,
+                                      const uint8_t *quarry,
                                       uint8_t tv, uint8_t bv, uint8_t fg,
                                       int tx, int ty, int wx, int wy,
                                       unsigned frame, unsigned wphase, int eclipse) {
@@ -860,54 +899,61 @@ static void draw_terrain_cell_to_base(uint16_t *fb, uint32_t *fb32, const uint16
                 }
             }
         } else if (tv >= 4u && bv == 0u) {
-            // Layered alpine peaks & rocky ridges: NW sunlit slope, SE cool crevice shadow, local snow/limestone crest
-            int hi_n = (wy > 0) && (terrain[(wy - 1) * GRID_W + wx] >= 4u);
-            int hi_s = (wy + 1 < GRID_H) && (terrain[(wy + 1) * GRID_W + wx] >= 4u);
-            int hi_w = (wx > 0) && (terrain[wy * GRID_W + (wx - 1)] >= 4u);
-            int hi_e = (wx + 1 < GRID_W) && (terrain[wy * GRID_W + (wx + 1)] >= 4u);
-            int interior = (hi_n && hi_s && hi_w && hi_e);
-            unsigned mh = hash2d(wx * 3 + 5, wy * 3 + 11);
-            if (max_r == 8 && (tv >= 5u || interior || ((mh & 3u) == 0u))) {
-                // Draw subtle layered triangular ridge facet inside tile
-                int px = 2 + (int)(mh & 3u);
-                uint16_t c_sun = (tv >= 5u || (interior && ((mh & 4u) != 0u))) ? pal[119] : pal[117];
-                uint16_t c_shd = pal[113];
-                uint16_t c_crv = pal[112];
-                for (int r = 1; r <= 6; r++) {
-                    int span = (r <= 4) ? r : 4;
-                    int x_l = px - span; if (x_l < 0) x_l = 0;
-                    int x_r = px + span; if (x_r > 7) x_r = 7;
-                    uint16_t *row = fb + (base_row + r) * (int)VDMA_W + bx;
-                    for (int c = x_l; c < px; c++) row[c] = blend565_50(row[c], c_sun);
-                    if (px >= 0 && px < 8) row[px] = (r <= 2 && tv >= 5u) ? pal[143] : c_sun;
-                    for (int c = px + 1; c <= x_r; c++) row[c] = (c == x_r) ? c_crv : blend565_50(row[c], c_shd);
+            // Cartographic Atlas hypsometric shading + 1px soft contour lines + NW hillshading
+            unsigned ci = (unsigned)(wy * GRID_W + wx);
+            uint8_t e_c = g_elev_valid ? g_elev[ci] : (tv >= 5u ? 210u : 156u);
+            uint8_t b_c = elev_band(e_c);
+            uint8_t e_n = (wy > 0 && g_elev_valid) ? g_elev[ci - GRID_W] : e_c;
+            uint8_t e_s = (wy + 1 < GRID_H && g_elev_valid) ? g_elev[ci + GRID_W] : e_c;
+            uint8_t e_w = (wx > 0 && g_elev_valid) ? g_elev[ci - 1] : e_c;
+            uint8_t e_e = (wx + 1 < GRID_W && g_elev_valid) ? g_elev[ci + 1] : e_c;
+
+            uint16_t tint = (b_c <= 4u) ? pal[124] : ((b_c == 5u) ? pal[115] : ((b_c == 6u) ? pal[117] : pal[118]));
+            int slope = ((int)e_n - (int)e_s) + ((int)e_w - (int)e_e);
+            for (int r = 0; r < max_r; r++) {
+                uint16_t *row = fb + (base_row + r) * (int)VDMA_W + bx;
+                for (int c = 0; c < 8; c++) {
+                    uint16_t px = blend565_50(row[c], tint);
+                    if (slope > 18) px = lift565_sun(px);
+                    else if (slope < -18) px = shadow565_soft(px);
+                    row[c] = px;
                 }
             }
-            // Sunlit NW highlight & cool SE cliff drop bevel on mountains/hills
-            int lo_n = (wy > 0) && (terrain[(wy - 1) * GRID_W + wx] < tv);
-            int lo_w = (wx > 0) && (terrain[wy * GRID_W + (wx - 1)] < tv);
-            int lo_s = (wy + 1 < GRID_H) && (terrain[(wy + 1) * GRID_W + wx] < tv);
-            int lo_e = (wx + 1 < GRID_W) && (terrain[wy * GRID_W + (wx + 1)] < tv);
-            if (lo_n || lo_w || lo_s || lo_e) {
-                if (lo_n) {
-                    uint16_t *top = fb + base_row * (int)VDMA_W + bx;
-                    for (int c = 0; c < 8; c++) top[c] = lift565_sun(top[c]);
-                }
-                if (lo_w) {
-                    for (int r = 0; r < max_r; r++) {
-                        uint16_t *px = fb + (base_row + r) * (int)VDMA_W + bx;
-                        *px = lift565_sun(*px);
+            // Stepped terraced stone quarry bench visual when quarried by tribe NPCs!
+            uint8_t ql = quarry ? quarry[ci] : 0u;
+            if (ql > 0u && max_r == 8) {
+                uint16_t q_cut = pal[125];
+                uint16_t q_step = pal[113];
+                for (int r = 2; r < 8; r += 2) {
+                    int lim = (ql >= 3u) ? 7 : ((ql == 2u) ? 6 : 5);
+                    uint16_t *qrow = fb + (base_row + r) * (int)VDMA_W + bx;
+                    uint16_t *srow = fb + (base_row + r - 1) * (int)VDMA_W + bx;
+                    for (int c = 1; c < lim; c++) {
+                        srow[c] = q_cut;
+                        qrow[c] = q_step;
                     }
                 }
-                if (lo_s && max_r == 8) {
-                    uint16_t *bot = fb + (base_row + 7) * (int)VDMA_W + bx;
-                    for (int c = 0; c < 8; c++) bot[c] = shadow565_soft(bot[c]);
+            }
+            // 1px soft contour line where adjacent tile crosses an elevation band
+            uint16_t contour = pal[112];
+            if (wy > 0 && elev_band(e_n) != b_c) {
+                uint16_t *top = fb + base_row * (int)VDMA_W + bx;
+                for (int c = 0; c < 8; c++) top[c] = blend565_50(top[c], contour);
+            }
+            if (wy + 1 < GRID_H && elev_band(e_s) != b_c && max_r == 8) {
+                uint16_t *bot = fb + (base_row + 7) * (int)VDMA_W + bx;
+                for (int c = 0; c < 8; c++) bot[c] = blend565_50(bot[c], contour);
+            }
+            if (wx > 0 && elev_band(e_w) != b_c) {
+                for (int r = 0; r < max_r; r++) {
+                    uint16_t *px = fb + (base_row + r) * (int)VDMA_W + bx;
+                    *px = blend565_50(*px, contour);
                 }
-                if (lo_e) {
-                    for (int r = 0; r < max_r; r++) {
-                        uint16_t *px = fb + (base_row + r) * (int)VDMA_W + bx + 7;
-                        *px = shadow565_soft(*px);
-                    }
+            }
+            if (wx + 1 < GRID_W && elev_band(e_e) != b_c) {
+                for (int r = 0; r < max_r; r++) {
+                    uint16_t *px = fb + (base_row + r) * (int)VDMA_W + bx + 7;
+                    *px = blend565_50(*px, contour);
                 }
             }
         }
@@ -941,12 +987,14 @@ static void rebuild_base_layer(
     const uint8_t *terrain, const uint8_t *res, const uint8_t *amt,
     const uint8_t *species, const uint8_t *bldg, const uint8_t *owner,
     const uint8_t *farm_growth, const uint8_t *territory, const uint8_t *weather,
+    const uint8_t *quarry,
     int cam_x, int cam_y, unsigned tree_stage, unsigned frame, unsigned wphase, int eclipse,
     unsigned view_mode) {
     uint16_t *fb = (uint16_t *)BASE_FB;
     uint32_t *fb32 = (uint32_t *)BASE_FB;
     const uint16_t *pal = eclipse ? g_pal_eclipse : g_pal_tod[g_cur_tod & 3u];
     int show_terr = (view_mode == 2u);
+    if (!g_elev_valid) build_elevation_field(terrain);
 
     for (int ty = 0; ty < 43; ty++) {
         int wy = cam_y + ty;
@@ -954,7 +1002,7 @@ static void rebuild_base_layer(
             int wx = cam_x + tx;
             unsigned ci = (unsigned)(wy * GRID_W + wx);
             uint8_t tv = terrain[ci], bv = bldg[ci];
-            draw_terrain_cell_to_base(fb, fb32, pal, terrain, weather, tv, bv, farm_growth[ci],
+            draw_terrain_cell_to_base(fb, fb32, pal, terrain, weather, quarry, tv, bv, farm_growth[ci],
                                       tx, ty, wx, wy, frame, wphase, eclipse);
             if (show_terr) {
                 apply_territory_overlay_tile(fb, territory, tx, ty, wx, wy);
@@ -1108,6 +1156,7 @@ static void draw_hud_line_diff(uint16_t *fb, int y0, const char *str, char *cach
 static void draw_hud_bar(uint16_t *fb, unsigned back_bank, int force_redraw,
                          uint32_t tick, unsigned pop, unsigned year,
                          unsigned tribes, unsigned stage, unsigned vitality,
+                         unsigned stone_total,
                          int auto_cam, unsigned speed_idx, int repro_locked,
                          unsigned view_mode, unsigned cam_wx) {
     static const char *const spd_names[5] = { "1X", "2X", "4X", "8X", "PAUSE" };
@@ -1130,17 +1179,19 @@ static void draw_hud_bar(uint16_t *fb, unsigned back_bank, int force_redraw,
     int p2 = 0;
     p2 = hud_append_str(line2, p2, "T=", 0);
     p2 = hud_append_u32(line2, p2, tick, 6);
-    p2 = hud_append_str(line2, p2, "  P=", 0);
+    p2 = hud_append_str(line2, p2, " P=", 0);
     p2 = hud_append_u32(line2, p2, pop, 3);
-    p2 = hud_append_str(line2, p2, "  Y=", 0);
+    p2 = hud_append_str(line2, p2, " Y=", 0);
     p2 = hud_append_u32(line2, p2, year, 3);
-    p2 = hud_append_str(line2, p2, "  A=", 0);
+    p2 = hud_append_str(line2, p2, " A=", 0);
     p2 = hud_append_u32(line2, p2, tribes, 1);
-    p2 = hud_append_str(line2, p2, "  S=", 0);
+    p2 = hud_append_str(line2, p2, " S=", 0);
     p2 = hud_append_u32(line2, p2, stage, 1);
-    p2 = hud_append_str(line2, p2, "  V=", 0);
+    p2 = hud_append_str(line2, p2, " V=", 0);
     p2 = hud_append_u32(line2, p2, vitality, 3);
-    p2 = hud_append_str(line2, p2, "   KEY1:CAM KEY2:SPD KEY3:LOCK KEY4:VIEW", 0);
+    p2 = hud_append_str(line2, p2, " STN=", 0);
+    p2 = hud_append_u32(line2, p2, stone_total, 4);
+    p2 = hud_append_str(line2, p2, "  K1:CAM K2:SPD K3:LCK K4:VW", 0);
     line2[p2] = 0;
 
     uint16_t sep = g_pal565[19];
@@ -1173,11 +1224,13 @@ void vdma_render_world(
     const uint8_t *terrain, const uint8_t *res, const uint8_t *amt,
     const uint8_t *species, const uint8_t *bldg, const uint8_t *owner,
     const uint8_t *farm_growth, const uint8_t *territory, const uint8_t *weather,
+    const uint8_t *quarry,
     int cam_x, int cam_y, unsigned tree_stage, unsigned tick, int eclipse,
     unsigned l_flash, unsigned l_zone,
     const uint8_t *ent_buf, unsigned ent_count,
     const uint8_t *part_buf, unsigned part_count,
     unsigned pop, unsigned year, unsigned tribes, unsigned vitality,
+    unsigned stone_total,
     int auto_cam, unsigned speed_idx, int repro_locked, unsigned view_mode) {
     if (!g_atlas_ok) return;
     volatile uint32_t *vdma = (volatile uint32_t *)VDMA_BASE;
@@ -1224,7 +1277,7 @@ void vdma_render_world(
             rebuild_global_layer(terrain, res, amt, bldg, owner, territory, wphase, eclipse, view_mode);
         } else {
             rebuild_base_layer(terrain, res, amt, species, bldg, owner, farm_growth, territory, weather,
-                               cam_x, cam_y, tree_stage, frame, wphase, eclipse, view_mode);
+                               quarry, cam_x, cam_y, tree_stage, frame, wphase, eclipse, view_mode);
         }
         g_base_tod = tod;
         g_base_weather_hash = whash;
@@ -1305,7 +1358,7 @@ void vdma_render_world(
                     if (sig_changed || (do_wave_gen && is_water)) {
                         g_tile_sig[ti] = sig;
                         draw_terrain_cell_to_base((uint16_t *)BASE_FB, (uint32_t *)BASE_FB, pal,
-                                                  terrain, weather, tv, bv, farm_growth[ci],
+                                                  terrain, weather, quarry, tv, bv, farm_growth[ci],
                                                   tx, ty, wx, wy, frame, wphase, eclipse);
                         if (show_terr) {
                             apply_territory_overlay_tile((uint16_t *)BASE_FB, territory, tx, ty, wx, wy);
@@ -1471,7 +1524,7 @@ void vdma_render_world(
     g_prof_wx += prof_delta(tp_wx0, tp_hud0);
 
     // 5. Crisp 18px bottom HUD bar (cached per bank; only flushes DDR3 when text/color changes).
-    draw_hud_bar(fb, back_bank, did_full, tick, pop, year, tribes, tree_stage, vitality, auto_cam, speed_idx, repro_locked, view_mode, cam_wx);
+    draw_hud_bar(fb, back_bank, did_full, tick, pop, year, tribes, tree_stage, vitality, stone_total, auto_cam, speed_idx, repro_locked, view_mode, cam_wx);
     g_prof_hud += prof_delta(tp_hud0, prof_ticks_now());
 
     vdma[0] = 0x3u; // enable + tear-free vblank page flip

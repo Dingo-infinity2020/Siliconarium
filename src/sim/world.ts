@@ -4406,17 +4406,39 @@ export class SimWorld {
     ) {
       const mateId = this.findNearbyMate(id, tx, ty, tribe);
       if (mateId !== -1 && this.npcAge[mateId] >= SIM_RULES.npcChildAgeTicks) {
-        if (this.lfsr.nextRange(3) !== 0) {
-          this.npcCooldown[id] = SIM_RULES.breedCooldownTicks;
-          this.npcCooldown[mateId] = SIM_RULES.breedCooldownTicks;
+        // Dynamic carrying-capacity fertility curve (prevents extinction at low pop, slows near cap).
+        const cap = Math.max(36, this.tribeHousingCap[tribe] * 2 + 24);
+        const lowPop = this.totalPop < 20 || this.totalPop * 100 < cap * 40;
+        let conceive = false;
+        let cdOk = 130;
+        let cdFail = 45;
+        if (lowPop) {
+          conceive = true;
+          cdOk = 85;
+        } else if (this.totalPop * 100 < cap * 80) {
+          conceive = this.lfsr.nextRange(3) !== 0; // ~2/3 steady growth
+          cdOk = 130;
+          cdFail = 45;
+        } else if (this.totalPop < cap) {
+          conceive = this.lfsr.nextRange(3) === 0; // ~1/3 tapering near cap
+          cdOk = SIM_RULES.breedCooldownTicks;
+          cdFail = 90;
+        } else {
+          conceive = this.lfsr.nextRange(6) === 0; // ~1/6 saturated
+          cdOk = SIM_RULES.breedCooldownTicks;
+          cdFail = 120;
+        }
+        if (!conceive) {
+          this.npcCooldown[id] = cdFail;
+          this.npcCooldown[mateId] = cdFail;
         } else {
           const childGenes = this.mutateGenes(this.npcGenes[id], this.npcGenes[mateId]);
           const childRole = this.pickRoleFromGenes(childGenes, trait);
           const childId = this.spawnNpc(tribe, childRole, this.npcX[id], this.npcY[id], childGenes, true);
           if (childId !== -1) {
             this.npcHunger[id] = Math.min(255, this.npcHunger[id] + 45);
-            this.npcCooldown[id] = SIM_RULES.breedCooldownTicks;
-            this.npcCooldown[mateId] = SIM_RULES.breedCooldownTicks;
+            this.npcCooldown[id] = cdOk;
+            this.npcCooldown[mateId] = cdOk;
             this.tribePop[tribe]++;
             this.totalPop++;
             this.tribeBirths[tribe]++;
