@@ -1,15 +1,15 @@
 {
     "status":  "FAIL",
-    "timestampUtc":  "2026-12-23T03:35:28.1969171Z",
+    "timestampUtc":  "2026-12-23T03:37:44.4690242Z",
     "gitBranch":  "main",
-    "gitCommit":  "",
+    "gitCommit":  "9b1be3c",
     "mode":  "firmware",
     "firmwareTag":  "UNKNOWN",
     "elfSize":  "",
     "port":  "COM3",
     "targetTick":  600,
     "lastTickReached":  -1,
-    "totalWallSeconds":  2.3,
+    "totalWallSeconds":  0.3,
     "simElapsedSeconds":  0,
     "bootMs":  null,
     "overallTicksPerSec":  0,
@@ -17,7 +17,7 @@
     "matchedReferenceCount":  0,
     "goldenPassedCount":  0,
     "retryCount":  0,
-    "error":  "git pull --ff-only failed",
+    "error":  "Required tool not found: D:\\AMDDesignTools\\2026.1\\bin\\xsdb.bat (or xsdb in PATH)",
     "profiling":  {
                       "stepAll":  {
                                       "count":  0,
