@@ -48,16 +48,21 @@ static void vdma_fill_pattern(uint32_t base, int bank) {
 extern int vdma_atlas_init(void);
 extern uint32_t vdma_atlas_size(void);
 extern void vdma_invalidate_all(void);
+extern void vdma_reset_sync(void);
+extern uint32_t vdma_get_timeouts(void);
 extern void vdma_get_stats(uint32_t *out_frames, uint32_t *out_full, uint32_t *out_dvsync, uint32_t *out_und);
+extern void vdma_get_profile(uint32_t *out_rest, uint32_t *out_water, uint32_t *out_ent,
+                             uint32_t *out_wx, uint32_t *out_hud, uint32_t *out_wait, uint32_t *out_tupd);
 extern void vdma_render_world(
     const uint8_t *terrain, const uint8_t *res, const uint8_t *amt,
     const uint8_t *species, const uint8_t *bldg, const uint8_t *owner,
-    const uint8_t *farm_growth,
+    const uint8_t *farm_growth, const uint8_t *territory, const uint8_t *weather,
     int cam_x, int cam_y, unsigned tree_stage, unsigned tick, int eclipse,
+    unsigned l_flash, unsigned l_zone,
     const uint8_t *ent_buf, unsigned ent_count,
     const uint8_t *part_buf, unsigned part_count,
     unsigned pop, unsigned year, unsigned tribes, unsigned vitality,
-    int auto_cam, unsigned speed_idx, int repro_locked);
+    int auto_cam, unsigned speed_idx, int repro_locked, unsigned view_mode);
 static int g_m2_active = 0;
 static unsigned g_last_ent_cnt = 0;
 static unsigned g_last_part_cnt = 0;
@@ -3036,7 +3041,9 @@ static int await_map(uint32_t tick, uint32_t hash) {
 
 static void wait_map_idle(void) {
     volatile uint32_t *m = (volatile uint32_t *)MAP_BRIDGE;
-    while ((m[1] & (1u | 128u | 256u)) != 0u) {}
+    for (unsigned i = 0; i < 100000u; i++) {
+        if ((m[1] & (1u | 128u | 256u)) == 0u) return;
+    }
 }
 
 static void send_delta(unsigned count, uint32_t tick, unsigned population, unsigned year, uint32_t hash) {
@@ -3202,9 +3209,9 @@ static void send_visual_frame(JSContext *ctx, JSValueConst world, uint32_t tick,
     g_last_part_cnt = part_cnt;
 
     unsigned payload_len = 8u + ent_cnt * 6u + part_cnt * 3u;
-    write16(vis_packet + 2u + payload_len, crc16(vis_packet + 2u, payload_len));
-    unsigned total_len = 2u + payload_len + 2u;
     if (publish_uart) {
+        write16(vis_packet + 2u + payload_len, crc16(vis_packet + 2u, payload_len));
+        unsigned total_len = 2u + payload_len + 2u;
         wait_map_idle();
         for (unsigned i = 0; i < total_len; i++) map_put(vis_packet[i]);
     }
@@ -3249,11 +3256,8 @@ static void project_and_publish(
 
             if (c.low != previous[i].low || c.high != previous[i].high) {
                 previous[i] = c;
-                addresses[count++] = (uint16_t)i;
-                if (count == MAX_EDITS) {
-                    send_delta(count, tick, population, year, hash_map(previous));
-                    count = 0;
-                }
+                // VDMA_ONLY mode: do NOT call send_delta() (legacy RTL BRAM map is stripped).
+                count++;
             }
             map_h = (map_h ^ c.low) * 0x01000193u;
             map_h = (map_h ^ c.high) * 0x01000193u;
@@ -3293,7 +3297,7 @@ static void project_and_publish(
 
 int main(void) {
     board_init(); setvbuf(stdout, NULL, _IONBF, 0);
-    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M3_PLY2D\r\n");
+    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M3_WX_OPT\r\n");
     JSRuntime *runtime = JS_NewRuntime();
     if (!runtime) { printf("FAULT runtime allocation\r\n"); return 1; }
     JS_SetMemoryLimit(runtime, 96 * 1024 * 1024); JS_SetMaxStackSize(runtime, 512 * 1024);
@@ -3354,11 +3358,14 @@ int main(void) {
     }
     vdma_selftest();
     unsigned last_rst_tog = (map_status_read() >> 31) & 1u;
+    unsigned view_mode = (map_status_read() >> 2) & 3u;
+    unsigned last_view_mode = view_mode;
     int key_init = 0;
     unsigned last_k1 = 0, last_k2 = 0, last_k3 = 0;
     static const unsigned speed_steps[5] = { 1, 2, 4, 8, 0 };
     unsigned speed_idx = 0;
     int repro_locked = 0;
+    int pause_dirty = 1;
     for (;;) {
         uint32_t tick = field_atom(ctx, world, atoms.tick);
         unsigned pop = field_atom(ctx, world, atoms.totalPop);
@@ -3366,29 +3373,42 @@ int main(void) {
         unsigned stage = field_atom(ctx, world, atoms.worldTreeStage);
         unsigned vitality = field_atom(ctx, world, atoms.worldTreeVitality);
         unsigned tribes = field_atom(ctx, world, atoms.activeTribeCount);
-        int need_log = (tick <= 1 || tick % 5 == 0);
+        int is_paused = (speed_steps[speed_idx] == 0);
+        int do_render = (!is_paused || pause_dirty);
+        int need_log = do_render && (tick <= 1 || tick % 5 == 0);
         uint32_t full_hash = 0, map_hash = 0;
         if (need_log) {
             project_and_publish(ctx, world, tick, pop, year, stage, vitality, 1, &full_hash, &map_hash);
         }
-        send_visual_frame(ctx, world, tick, 0);
-        if (g_m2_active) {
-            vdma_render_world(
-                live.terrain, live.resource, live.amount, live.species,
-                live.building, live.owner, live.farm,
-                g_last_cam_x, g_last_cam_y, stage, tick, g_last_eclipse,
-                vis_packet + 10, g_last_ent_cnt,
-                vis_packet + 10 + g_last_ent_cnt * 6u, g_last_part_cnt,
-                pop, year, tribes, vitality, g_auto_cam, speed_idx, repro_locked);
-            if (tick == 60u || tick == 240u || tick == 600u) {
-                uint32_t vf = 0, vfull = 0, vdv = 0, vund = 0;
-                vdma_get_stats(&vf, &vfull, &vdv, &vund);
-                uint32_t fps_x10 = vdv ? (vf * 600u) / vdv : 0u;
-                printf("M2 HUD STATS T=%lu VFRAMES=%lu FULL=%lu DVSYNC=%lu VDMA_FPS=%lu.%lu UND=%lu\r\n",
-                    (unsigned long)tick, (unsigned long)vf, (unsigned long)vfull,
-                    (unsigned long)vdv, (unsigned long)(fps_x10 / 10u), (unsigned long)(fps_x10 % 10u),
-                    (unsigned long)vund);
+        if (do_render) {
+            send_visual_frame(ctx, world, tick, 0);
+            if (g_m2_active) {
+                unsigned l_flash = field_atom(ctx, world, atoms.lightningFlash);
+                unsigned l_zone = (unsigned)i32_atom(ctx, world, atoms.lightningZone);
+                vdma_render_world(
+                    live.terrain, live.resource, live.amount, live.species,
+                    live.building, live.owner, live.farm, live.territory, live.weather,
+                    g_last_cam_x, g_last_cam_y, stage, tick, g_last_eclipse,
+                    l_flash, l_zone,
+                    vis_packet + 10, g_last_ent_cnt,
+                    vis_packet + 10 + g_last_ent_cnt * 6u, g_last_part_cnt,
+                    pop, year, tribes, vitality, g_auto_cam, speed_idx, repro_locked, view_mode);
+                if (!is_paused && (tick == 60u || tick == 240u || tick == 600u)) {
+                    uint32_t vf = 0, vfull = 0, vdv = 0, vund = 0;
+                    uint32_t pr = 0, pw = 0, pe = 0, px = 0, ph = 0, pwt = 0, pt = 0;
+                    vdma_get_stats(&vf, &vfull, &vdv, &vund);
+                    vdma_get_profile(&pr, &pw, &pe, &px, &ph, &pwt, &pt);
+                    uint32_t fps_x10 = vdv ? (vf * 600u) / vdv : 0u;
+                    printf("M2 HUD STATS T=%lu VFRAMES=%lu FULL=%lu DVSYNC=%lu VDMA_FPS=%lu.%lu UND=%lu TO=%lu TUPD=%lu\r\n",
+                        (unsigned long)tick, (unsigned long)vf, (unsigned long)vfull,
+                        (unsigned long)vdv, (unsigned long)(fps_x10 / 10u), (unsigned long)(fps_x10 % 10u),
+                        (unsigned long)vund, (unsigned long)vdma_get_timeouts(), (unsigned long)pt);
+                    printf("VDMA PROF T=%lu WAIT=%lu REST=%lu WATER=%lu ENT=%lu WX=%lu HUD=%lu\r\n",
+                        (unsigned long)tick, (unsigned long)pwt, (unsigned long)pr, (unsigned long)pw,
+                        (unsigned long)pe, (unsigned long)px, (unsigned long)ph);
+                }
             }
+            if (is_paused) pause_dirty = 0;
         }
         if (need_log) {
             printf("SILICONARIUM FPGA T=%lu C=%08lX H=%08lX P=%u Y=%u A=%u S=%u V=%u\r\n",
@@ -3396,6 +3416,14 @@ int main(void) {
         }
 
         uint32_t st_now = map_status_read();
+        view_mode = (st_now >> 2) & 3u;
+        if (view_mode != last_view_mode) {
+            static const char *const vnames[4] = { "LOC", "GLB", "L-TER", "G-TER" };
+            last_view_mode = view_mode;
+            vdma_invalidate_all();
+            pause_dirty = 1;
+            printf("KEY4 VIEW=%s(%u)\r\n", vnames[view_mode], view_mode);
+        }
         unsigned rst_tog = (st_now >> 31) & 1u;
         if (rst_tog != last_rst_tog) {
             last_rst_tog = rst_tog;
@@ -3410,9 +3438,10 @@ int main(void) {
             // phase2_world_uart keeps its BRAM map across sys_rst_n, so previous[]
             // already matches the FPGA map byte-for-byte. Do NOT overwrite previous[].
             wait_map_idle();
-            vdma_invalidate_all();
+            vdma_reset_sync();
             repro_locked = 0;
             g_repro_locked = 0;
+            pause_dirty = 1;
             JS_SetProperty(ctx, world, atoms.reproLock, JS_NewBool(ctx, 0));
             printf("RESET RESEED SEED=%08lX\r\n", (unsigned long)new_seed);
             continue;
@@ -3432,12 +3461,14 @@ int main(void) {
                     last_k1 = k1;
                     g_auto_cam = !g_auto_cam;
                     vdma_invalidate_all();
+                    pause_dirty = 1;
                     printf("KEY1 CAM=%s\r\n", g_auto_cam ? "AUTO" : "FIXED");
                 }
                 if (k2 != last_k2) {
                     last_k2 = k2;
                     speed_idx = (speed_idx + 1u) % 5u;
                     g_speed_idx = speed_idx;
+                    pause_dirty = 1;
                     if (speed_steps[speed_idx] == 0) printf("KEY2 SPEED=PAUSE\r\n");
                     else printf("KEY2 SPEED=%ux\r\n", speed_steps[speed_idx]);
                 }
@@ -3445,6 +3476,7 @@ int main(void) {
                     last_k3 = k3;
                     repro_locked = !repro_locked;
                     g_repro_locked = repro_locked;
+                    pause_dirty = 1;
                     JS_SetProperty(ctx, world, atoms.reproLock, JS_NewBool(ctx, repro_locked));
                     printf("KEY3 REPRO_LOCK=%s\r\n", repro_locked ? "ON" : "OFF");
                 }
@@ -3453,6 +3485,8 @@ int main(void) {
 
         unsigned steps = speed_steps[speed_idx];
         if (steps == 0) {
+            // Light idle sleep while paused to cut CPU & DDR3 I/O heat.
+            for (volatile unsigned d = 0; d < 50000u; d++) {}
             continue;
         }
         for (unsigned s = 0; s < steps; s++) {

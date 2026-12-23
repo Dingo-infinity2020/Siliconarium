@@ -52,6 +52,7 @@ static const uint8_t  *g_spix   = 0;
 static uint32_t g_atlas_bytes   = 0;
 static int g_atlas_ok           = 0;
 static uint16_t g_pal_eclipse[32];
+static uint16_t g_wx_water_lut[2][5][7]; // [eclipse][weather 0..4][deep,deep_hi,mid,shal,shal_hi,foam_soft,foam]
 
 // Dirty-rect & static base-layer cache state
 static int g_base_valid = 0;
@@ -59,18 +60,55 @@ static int g_base_cam_x = -1, g_base_cam_y = -1;
 static int g_base_eclipse = -1;
 static unsigned g_base_tree_stage = 99u;
 static unsigned g_base_frame = 99u;
+static unsigned g_base_wstep = 99999u;
+static unsigned g_base_view = 99u;
 static int g_bank_dirty_full[2] = { 1, 1 };
+static uint8_t g_water_band_dirty[2] = { 0, 0 }; // 8 row-bands bitmask (synced to both banks)
+static uint32_t g_tile_dirty_bits[2][108];       // 80*43 = 3440 tiles -> 108 words per bank
+static unsigned g_base_weather_hash = 0;
 static DirtyRect g_prev_rects[2][MAX_RECTS];
 static unsigned  g_prev_rect_cnt[2] = { 0, 0 };
 static uint16_t  g_tile_sig[80 * 45];
 static char      g_last_hud1[97];
 static char      g_last_hud2[97];
+static uint16_t  g_last_hud_fg2 = 0;
+static int       g_hud_dirty[2] = { 1, 1 };
+static uint32_t  g_vdma_timeouts = 0;
 
 // Performance counters
 static uint32_t g_vdma_frames = 0;
 static uint32_t g_vdma_full_frames = 0;
 static uint32_t g_vdma_vsync_start = 0;
 static uint32_t g_vdma_vsync_last = 0;
+static uint32_t g_prof_restore = 0;
+static uint32_t g_prof_water = 0;
+static uint32_t g_prof_ent = 0;
+static uint32_t g_prof_wx = 0;
+static uint32_t g_prof_hud = 0;
+static uint32_t g_prof_wait = 0;
+static uint32_t g_prof_tile_upd = 0;
+
+static inline uint32_t prof_ticks_now(void) {
+    return (((volatile uint32_t *)0x40610000u)[1] >> 16) & 0x7fffu;
+}
+static inline uint32_t prof_delta(uint32_t t0, uint32_t t1) {
+    return (t1 - t0) & 0x7fffu;
+}
+static inline void tile_dirty_set(unsigned bank, unsigned idx) {
+    g_tile_dirty_bits[bank][idx >> 5] |= (1u << (idx & 31u));
+}
+static inline int tile_dirty_take(unsigned bank, unsigned idx) {
+    uint32_t w = g_tile_dirty_bits[bank][idx >> 5];
+    uint32_t m = (1u << (idx & 31u));
+    if (w & m) {
+        g_tile_dirty_bits[bank][idx >> 5] = w & ~m;
+        return 1;
+    }
+    return 0;
+}
+static inline void tile_dirty_clear_bank(unsigned bank) {
+    memset(g_tile_dirty_bits[bank], 0, sizeof(g_tile_dirty_bits[bank]));
+}
 
 static inline uint16_t eclipse_remap_565(uint8_t idx, uint16_t c) {
     switch (idx) {
@@ -85,8 +123,8 @@ static inline uint16_t eclipse_remap_565(uint8_t idx, uint16_t c) {
 }
 
 static inline void dcache_flush_range(uint32_t addr, uint32_t bytes) {
-    uint32_t start = addr & ~15u;
-    uint32_t end = (addr + bytes + 15u) & ~15u;
+    uint32_t start = addr & ~31u;
+    uint32_t end = (addr + bytes + 31u) & ~31u;
     for (uint32_t p = start; p < end; p += 16u) {
         __asm__ volatile("wdc.flush %0, r0" :: "r"(p) : "memory");
     }
@@ -118,6 +156,38 @@ static void copy_rect_from_base(uint16_t *dst_fb, const uint16_t *src_fb,
     }
 }
 
+static inline uint16_t pack565(unsigned r, unsigned g, unsigned b);
+static inline uint16_t blend565_50(uint16_t a, uint16_t b);
+
+static void build_water_luts(void) {
+    for (int ec = 0; ec < 2; ec++) {
+        uint16_t base_deep = ec ? g_pal_eclipse[1] : g_pal565[1];
+        uint16_t base_mid  = ec ? g_pal_eclipse[2] : g_pal565[2];
+        uint16_t base_shal = ec ? g_pal_eclipse[3] : g_pal565[3];
+        uint16_t base_foam = ec ? g_pal_eclipse[4] : g_pal565[4];
+        for (int lw = 0; lw < 5; lw++) {
+            uint16_t c_deep = base_deep, c_mid = base_mid, c_shal = base_shal, c_foam = base_foam;
+            if (lw == 3) {
+                c_deep = pack565(2, 10, 14);
+                c_mid  = pack565(4, 17, 21);
+                c_shal = pack565(5, 25, 23);
+            } else if (lw == 2) {
+                c_deep = blend565_50(c_deep, pack565(3, 12, 14));
+                c_mid  = blend565_50(c_mid,  pack565(6, 20, 21));
+            } else if (lw == 4) {
+                c_shal = blend565_50(c_shal, pack565(10, 36, 20));
+            }
+            g_wx_water_lut[ec][lw][0] = c_deep;
+            g_wx_water_lut[ec][lw][1] = blend565_50(c_deep, c_mid);
+            g_wx_water_lut[ec][lw][2] = c_mid;
+            g_wx_water_lut[ec][lw][3] = c_shal;
+            g_wx_water_lut[ec][lw][4] = blend565_50(c_mid, c_shal);
+            g_wx_water_lut[ec][lw][5] = blend565_50(c_shal, c_foam);
+            g_wx_water_lut[ec][lw][6] = c_foam;
+        }
+    }
+}
+
 int vdma_atlas_init(void) {
     uint32_t len = (uint32_t)(atlas_bin_end - atlas_bin);
     if (len < sizeof(AtlasHeader)) return 0;
@@ -141,15 +211,25 @@ int vdma_atlas_init(void) {
     for (unsigned i = 0; i < 32u; i++) {
         g_pal_eclipse[i] = eclipse_remap_565((uint8_t)i, g_pal565[i]);
     }
+    build_water_luts();
     g_base_valid = 0;
     g_bank_dirty_full[0] = 1;
     g_bank_dirty_full[1] = 1;
+    g_water_band_dirty[0] = 0;
+    g_water_band_dirty[1] = 0;
+    tile_dirty_clear_bank(0);
+    tile_dirty_clear_bank(1);
     g_prev_rect_cnt[0] = 0;
     g_prev_rect_cnt[1] = 0;
     g_last_hud1[0] = 0;
     g_last_hud2[0] = 0;
+    g_last_hud_fg2 = 0;
+    g_hud_dirty[0] = 1;
+    g_hud_dirty[1] = 1;
+    g_vdma_timeouts = 0;
     g_vdma_frames = 0;
     g_vdma_full_frames = 0;
+    g_prof_restore = g_prof_water = g_prof_ent = g_prof_wx = g_prof_hud = g_prof_wait = g_prof_tile_upd = 0;
     g_atlas_ok = 1;
     return 1;
 }
@@ -158,11 +238,44 @@ void vdma_invalidate_all(void) {
     g_base_valid = 0;
     g_bank_dirty_full[0] = 1;
     g_bank_dirty_full[1] = 1;
+    g_water_band_dirty[0] = 0;
+    g_water_band_dirty[1] = 0;
+    tile_dirty_clear_bank(0);
+    tile_dirty_clear_bank(1);
     g_prev_rect_cnt[0] = 0;
     g_prev_rect_cnt[1] = 0;
     g_last_hud1[0] = 0;
     g_last_hud2[0] = 0;
+    g_last_hud_fg2 = 0;
+    g_hud_dirty[0] = 1;
+    g_hud_dirty[1] = 1;
 }
+
+void vdma_get_profile(uint32_t *out_rest, uint32_t *out_water, uint32_t *out_ent,
+                      uint32_t *out_wx, uint32_t *out_hud, uint32_t *out_wait, uint32_t *out_tupd) {
+    *out_rest = g_prof_restore;
+    *out_water = g_prof_water;
+    *out_ent = g_prof_ent;
+    *out_wx = g_prof_wx;
+    *out_hud = g_prof_hud;
+    *out_wait = g_prof_wait;
+    *out_tupd = g_prof_tile_upd;
+}
+
+void vdma_reset_sync(void) {
+    vdma_invalidate_all();
+    volatile uint32_t *vdma = (volatile uint32_t *)VDMA_BASE;
+    // Wait briefly for pixel_clk/vsync to resume after physical RESET relock (bounded).
+    unsigned v0 = (vdma[1] >> 16) & 0xffffu;
+    for (unsigned t = 0; t < 250000u; t++) {
+        uint32_t st = vdma[1];
+        if (((st >> 16) & 0xffffu) != v0 && (st & 2u) == 0u) {
+            break;
+        }
+    }
+}
+
+uint32_t vdma_get_timeouts(void) { return g_vdma_timeouts; }
 
 uint32_t vdma_atlas_size(void) { return g_atlas_bytes; }
 
@@ -277,6 +390,242 @@ static inline uint16_t cell_sig(uint8_t t, uint8_t r, uint8_t amt, uint8_t b, ui
                       ((b & 0x1fu) << 8) | ((own & 3u) << 13) | ((fg >= 10u ? 1u : 0u) << 15));
 }
 
+static inline uint16_t pack565(unsigned r, unsigned g, unsigned b) {
+    return (uint16_t)(((r & 0x1fu) << 11) | ((g & 0x3fu) << 5) | (b & 0x1fu));
+}
+
+static inline uint16_t blend565_50(uint16_t a, uint16_t b) {
+    unsigned ar = (a >> 11) & 0x1fu, ag = (a >> 5) & 0x3fu, ab = a & 0x1fu;
+    unsigned br = (b >> 11) & 0x1fu, bg = (b >> 5) & 0x3fu, bb = b & 0x1fu;
+    return pack565((ar + br) >> 1, (ag + bg) >> 1, (ab + bb) >> 1);
+}
+
+static inline uint8_t zone_weather_at(const uint8_t *weather, int wx, int wy) {
+    if (!weather) return 0u;
+    int zx = wx / 20; if (zx < 0) zx = 0; else if (zx > 7) zx = 7;
+    int zy = wy / 18; if (zy < 0) zy = 0; else if (zy > 4) zy = 4;
+    return weather[zy * 8 + zx];
+}
+
+static inline uint16_t darken565_12pct(uint16_t c) {
+    unsigned r = (c >> 11) & 0x1fu, g = (c >> 5) & 0x3fu, b = c & 0x1fu;
+    r = (r * 7u) >> 3;
+    g = (g * 7u) >> 3;
+    b = (b * 7u + 1u) >> 3;
+    return pack565(r, g, b);
+}
+
+static inline uint16_t brighten565_soft(uint16_t c) {
+    unsigned r = (c >> 11) & 0x1fu, g = (c >> 5) & 0x3fu, b = c & 0x1fu;
+    r = r + 5u; if (r > 31u) r = 31u;
+    g = g + 10u; if (g > 63u) g = 63u;
+    b = b + 7u; if (b > 31u) b = 31u;
+    return pack565(r, g, b);
+}
+
+static inline uint32_t weather_sig(const uint8_t *weather) {
+    if (!weather) return 0u;
+    uint32_t h = 2166136261u;
+    for (int i = 0; i < 40; i++) h = (h ^ weather[i]) * 16777619u;
+    return h;
+}
+
+static inline uint32_t darken565_12pct_32(uint32_t p2) {
+    // 7/8 brightness on 2 packed RGB565 pixels simultaneously (exact 87.5%, zero unpack/repack)
+    return ((p2 >> 1) & 0x7BEF7BEFu) + ((p2 >> 2) & 0x39E739E7u) + ((p2 >> 3) & 0x18E318E3u);
+}
+
+static void draw_water_tile_fx(uint16_t *fb, const uint8_t *terrain, const uint8_t *weather,
+                               uint8_t tv, uint8_t bv,
+                               int tx, int ty, int wx, int wy, unsigned wphase, int eclipse) {
+    uint8_t lw = zone_weather_at(weather, wx, wy);
+    if (lw > 4u) lw = 0u;
+    const uint16_t *wlut = g_wx_water_lut[eclipse ? 1 : 0][lw];
+    uint16_t c_deep      = wlut[0];
+    uint16_t c_deep_hi   = wlut[1];
+    uint16_t c_mid       = wlut[2];
+    uint16_t c_shallow   = wlut[3];
+    uint16_t c_shal_hi   = wlut[4];
+    uint16_t c_foam_soft = wlut[5];
+    uint16_t c_foam      = wlut[6];
+
+    int land_n = (wy > 0) && (terrain[(wy - 1) * GRID_W + wx] >= 2u);
+    int land_s = (wy + 1 < GRID_H) && (terrain[(wy + 1) * GRID_W + wx] >= 2u);
+    int land_w = (wx > 0) && (terrain[wy * GRID_W + (wx - 1)] >= 2u);
+    int land_e = (wx + 1 < GRID_W) && (terrain[wy * GRID_W + (wx + 1)] >= 2u);
+    int near_shallow = 0;
+    if (tv == 0u && bv != 8u) {
+        if ((wy > 0 && terrain[(wy - 1) * GRID_W + wx] == 1u) ||
+            (wy + 1 < GRID_H && terrain[(wy + 1) * GRID_W + wx] == 1u) ||
+            (wx > 0 && terrain[wy * GRID_W + (wx - 1)] == 1u) ||
+            (wx + 1 < GRID_W && terrain[wy * GRID_W + (wx + 1)] == 1u)) {
+            near_shallow = 1;
+        }
+    }
+
+    int base_row = ty * 8;
+    int max_r = (base_row + 8 > HUD_Y) ? (HUD_Y - base_row) : 8;
+    int bx = tx * 8;
+    int is_shallow = (tv == 1u || bv == 8u);
+    // Storm & breeze move slightly faster; clear/drought stay calm & glassy.
+    unsigned spd_shift = (lw == 3u) ? (wphase * 2u) : ((lw == 1u || lw == 2u) ? (wphase + (wphase >> 1)) : wphase);
+    int p1 = (int)(spd_shift & 31u);
+    int p2 = (int)((spd_shift >> 1) & 63u);
+
+    for (int r = 0; r < max_r; r++) {
+        uint16_t *dst = fb + (base_row + r) * (int)VDMA_W + bx;
+        int gy = wy * 8 + r;
+        for (int c = 0; c < 8; c++) {
+            int gx = wx * 8 + c;
+            int u = (gx + (gy >> 1) + p1) & 31;
+            int v = (gx - gy + p2) & 63;
+            uint16_t col;
+
+            if (is_shallow) {
+                col = c_shallow;
+                if (lw == 3u) {
+                    if ((u & 15) < 5) col = c_shal_hi;
+                    if ((u & 15) == 2 && (v & 15) < 6) col = c_foam_soft;
+                } else if (lw == 1u || lw == 2u) {
+                    if (u >= 2 && u < 10) col = c_shal_hi;
+                    else if (u == 18 && (v & 31) < 12) col = c_foam_soft;
+                } else {
+                    if (u >= 4 && u < 9) col = c_shal_hi;
+                }
+            } else {
+                col = near_shallow ? c_deep_hi : c_deep;
+                if (lw == 3u) { // Stormy ocean: denser rolling swells + soft whitecaps
+                    if ((u & 15) < 6) col = c_mid;
+                    if ((u & 15) == 3 && (v & 31) < 10) col = c_foam_soft;
+                } else if (lw == 1u) { // Breeze: lively continuous swells
+                    if (u >= 2 && u < 10) col = c_mid;
+                    if (u == 6 && (v & 31) < 10) col = c_shallow;
+                } else if (lw == 2u) { // Rain: muted swell + occasional tiny ripple ring
+                    if (u >= 3 && u < 9) col = c_deep_hi;
+                    if (((gx * 7 + gy * 13 + (int)wphase) & 63) == 0) col = c_shal_hi;
+                } else { // Clear / Drought: calm, glassy low-contrast swell
+                    if (u >= 5 && u < 10) col = near_shallow ? c_mid : c_deep_hi;
+                }
+            }
+
+            // Gentle, continuous breathing shoreline foam (always 1-2px, never blinks off).
+            if (land_n || land_s || land_w || land_e) {
+                int tide = (((gx + gy) >> 3) + (int)(spd_shift >> 1)) & 3;
+                int foam_d = (lw == 3u || tide == 0) ? 2 : 1;
+                int hit_outer = (land_n && r == 0) || (land_s && r == 7) || (land_w && c == 0) || (land_e && c == 7);
+                int hit_inner = (foam_d == 2) && ((land_n && r == 1) || (land_s && r == 6) || (land_w && c == 1) || (land_e && c == 6));
+                if (hit_outer) col = (lw == 3u) ? c_foam : c_foam_soft;
+                else if (hit_inner) col = is_shallow ? c_shal_hi : c_mid;
+            }
+
+            dst[c] = col;
+        }
+    }
+}
+
+static inline uint16_t territory_tint_565(uint16_t base, unsigned terr, int is_border) {
+    if (terr == 0u || terr >= 7u) return base;
+    uint16_t dye = g_dye565[terr * 4u];
+    return is_border ? dye : blend565_50(base, dye);
+}
+
+static void apply_territory_overlay_tile(uint16_t *fb, const uint8_t *territory,
+                                         int tx, int ty, int wx, int wy) {
+    unsigned ci = (unsigned)(wy * GRID_W + wx);
+    unsigned tr = territory[ci];
+    if (tr == 0u || tr >= 7u) return;
+    int bn = (wy == 0) || (territory[ci - GRID_W] != tr);
+    int bs = (wy + 1 >= GRID_H) || (territory[ci + GRID_W] != tr);
+    int bw = (wx == 0) || (territory[ci - 1] != tr);
+    int be = (wx + 1 >= GRID_W) || (territory[ci + 1] != tr);
+    int base_row = ty * 8;
+    int max_r = (base_row + 8 > HUD_Y) ? (HUD_Y - base_row) : 8;
+    int bx = tx * 8;
+    for (int r = 0; r < max_r; r++) {
+        uint16_t *dst = fb + (base_row + r) * (int)VDMA_W + bx;
+        for (int c = 0; c < 8; c++) {
+            int is_b = (bn && r == 0) || (bs && r == 7) || (bw && c == 0) || (be && c == 7);
+            if (is_b || (((r ^ c) & 1) == 0)) {
+                dst[c] = territory_tint_565(dst[c], tr, is_b);
+            }
+        }
+    }
+}
+
+static uint16_t global_cell_color(const uint8_t *terrain, const uint8_t *res, const uint8_t *amt,
+                                  const uint8_t *bldg, const uint8_t *owner, const uint8_t *territory,
+                                  int wx, int wy, unsigned wphase, int eclipse, int show_terr) {
+    const uint16_t *pal = eclipse ? g_pal_eclipse : g_pal565;
+    unsigned ci = (unsigned)(wy * GRID_W + wx);
+    uint8_t tv = terrain[ci], rv = res[ci], bv = bldg[ci];
+    uint16_t col;
+    if (bv != 0u && bv != 8u && bv != 11u) {
+        unsigned own = owner[ci];
+        col = (own > 0u && own < 7u) ? g_dye565[own * 4u] : pal[20];
+    } else if (rv == 5u) {
+        col = pal[22];
+    } else if (rv == 1u && amt[ci] > 0u) {
+        col = pal[12];
+    } else if (tv == 0u || tv == 1u || bv == 8u) {
+        int u = ((wx * 2 + wy) + (int)(wphase >> 1)) & 15;
+        if (tv == 1u || bv == 8u) col = (u < 3) ? blend565_50(pal[2], pal[3]) : pal[3];
+        else col = (u < 3) ? blend565_50(pal[1], pal[2]) : pal[1];
+    } else if (tv == 2u) {
+        col = pal[5];
+    } else if (tv == 3u) {
+        col = pal[10];
+    } else if (tv == 4u) {
+        col = pal[11];
+    } else if (tv == 5u) {
+        col = pal[17];
+    } else {
+        col = pal[10];
+    }
+    if (show_terr && territory[ci] > 0u && territory[ci] < 7u) {
+        unsigned tr = territory[ci];
+        int is_b = (wy > 0 && territory[ci - GRID_W] != tr) ||
+                   (wy + 1 < GRID_H && territory[ci + GRID_W] != tr) ||
+                   (wx > 0 && territory[ci - 1] != tr) ||
+                   (wx + 1 < GRID_W && territory[ci + 1] != tr);
+        col = territory_tint_565(col, tr, is_b);
+    }
+    return col;
+}
+
+static void rebuild_global_layer(
+    const uint8_t *terrain, const uint8_t *res, const uint8_t *amt,
+    const uint8_t *bldg, const uint8_t *owner, const uint8_t *territory,
+    unsigned wphase, int eclipse, unsigned view_mode) {
+    uint16_t *fb = (uint16_t *)BASE_FB;
+    int show_terr = (view_mode == 3u);
+    uint16_t bg = g_pal565[0];
+    for (int y = 0; y < HUD_Y; y++) {
+        uint16_t *row = fb + y * (int)VDMA_W;
+        for (int x = 0; x < (int)VDMA_W; x++) row[x] = bg;
+    }
+    // 160x85 cells at 4x4 px = 640x340 (fits cleanly above 18px HUD)
+    int rows = HUD_Y / 4;
+    if (rows > GRID_H) rows = GRID_H;
+    for (int wy = 0; wy < rows; wy++) {
+        for (int wx = 0; wx < GRID_W; wx++) {
+            uint16_t col = global_cell_color(terrain, res, amt, bldg, owner, territory,
+                                             wx, wy, wphase, eclipse, show_terr);
+            int y0 = wy * 4, x0 = wx * 4;
+            for (int r = 0; r < 4; r++) {
+                uint16_t *dst = fb + (y0 + r) * (int)VDMA_W + x0;
+                dst[0] = col; dst[1] = col; dst[2] = col; dst[3] = col;
+            }
+        }
+    }
+    g_base_valid = 1;
+    g_base_view = view_mode;
+    g_base_eclipse = eclipse;
+    g_base_wstep = 99999u;
+    g_bank_dirty_full[0] = 1;
+    g_bank_dirty_full[1] = 1;
+    g_vdma_full_frames++;
+}
+
 static void draw_tile_to_fb(uint32_t *fb32, const uint16_t *pal,
                             int tx, int ty, unsigned tidx) {
     const uint8_t *tp = g_tiles + tidx * 64u;
@@ -293,24 +642,92 @@ static void draw_tile_to_fb(uint32_t *fb32, const uint16_t *pal,
     }
 }
 
+static void draw_tile_overlay_transparent(uint16_t *fb, const uint16_t *pal,
+                                          int tx, int ty, unsigned tidx) {
+    const uint8_t *tp = g_tiles + tidx * 64u;
+    int base_row = ty * 8;
+    int max_r = (base_row + 8 > HUD_Y) ? (HUD_Y - base_row) : 8;
+    int bx = tx * 8;
+    for (int r = 0; r < max_r; r++) {
+        uint16_t *dst = fb + (base_row + r) * (int)VDMA_W + bx;
+        const uint8_t *sr = tp + r * 8;
+        for (int c = 0; c < 8; c++) {
+            uint8_t idx = sr[c];
+            if (idx == 0xffu || idx >= 32u) continue;
+            dst[c] = pal[idx];
+        }
+    }
+}
+
+static void draw_terrain_cell_to_base(uint16_t *fb, uint32_t *fb32, const uint16_t *pal,
+                                      const uint8_t *terrain, const uint8_t *weather,
+                                      uint8_t tv, uint8_t bv, uint8_t fg,
+                                      int tx, int ty, int wx, int wy,
+                                      unsigned frame, unsigned wphase, int eclipse) {
+    if (bv == 11u) {
+        // Bridge (tile 17) has 6 transparent corner pixels -> draw water underneath first!
+        draw_water_tile_fx(fb, terrain, weather, tv, 0u, tx, ty, wx, wy, wphase, eclipse);
+        draw_tile_overlay_transparent(fb, pal, tx, ty, 17u);
+    } else if (bv == 1u) {
+        // Road (tile 13) has 32 transparent border pixels -> draw underlying ground first!
+        unsigned bg_tidx = terrain_tile_index(tv, 0u, fg, wx, wy, frame);
+        draw_tile_to_fb(fb32, pal, tx, ty, bg_tidx);
+        draw_tile_overlay_transparent(fb, pal, tx, ty, 13u);
+    } else if (tv == 0u || tv == 1u || bv == 8u) {
+        draw_water_tile_fx(fb, terrain, weather, tv, bv, tx, ty, wx, wy, wphase, eclipse);
+    } else {
+        unsigned tidx = terrain_tile_index(tv, bv, fg, wx, wy, frame);
+        draw_tile_to_fb(fb32, pal, tx, ty, tidx);
+    }
+
+    // Subtle regional atmospheric tint for Rain / Storm land tiles (fast 32-bit dual-pixel ops).
+    uint8_t lw = zone_weather_at(weather, wx, wy);
+    if ((lw == 2u || lw == 3u) && !(tv == 0u || tv == 1u || bv == 8u)) {
+        int base_row = ty * 8;
+        int max_r = (base_row + 8 > HUD_Y) ? (HUD_Y - base_row) : 8;
+        int bx_word = tx * 4;
+        if (lw == 3u) {
+            for (int r = 0; r < max_r; r++) {
+                uint32_t *dst32 = fb32 + (base_row + r) * 320 + bx_word;
+                dst32[0] = darken565_12pct_32(dst32[0]);
+                dst32[1] = darken565_12pct_32(dst32[1]);
+                dst32[2] = darken565_12pct_32(dst32[2]);
+                dst32[3] = darken565_12pct_32(dst32[3]);
+            }
+        } else {
+            int bx = tx * 8;
+            for (int r = 0; r < max_r; r++) {
+                uint16_t *dst = fb + (base_row + r) * (int)VDMA_W + bx;
+                for (int c = (r & 1); c < 8; c += 2) dst[c] = darken565_12pct(dst[c]);
+            }
+        }
+    }
+}
+
 static void rebuild_base_layer(
     const uint8_t *terrain, const uint8_t *res, const uint8_t *amt,
     const uint8_t *species, const uint8_t *bldg, const uint8_t *owner,
-    const uint8_t *farm_growth,
-    int cam_x, int cam_y, unsigned tree_stage, unsigned frame, int eclipse) {
+    const uint8_t *farm_growth, const uint8_t *territory, const uint8_t *weather,
+    int cam_x, int cam_y, unsigned tree_stage, unsigned frame, unsigned wphase, int eclipse,
+    unsigned view_mode) {
     uint16_t *fb = (uint16_t *)BASE_FB;
     uint32_t *fb32 = (uint32_t *)BASE_FB;
     const uint16_t *pal = eclipse ? g_pal_eclipse : g_pal565;
+    int show_terr = (view_mode == 2u);
 
     for (int ty = 0; ty < 43; ty++) {
         int wy = cam_y + ty;
         for (int tx = 0; tx < 80; tx++) {
             int wx = cam_x + tx;
             unsigned ci = (unsigned)(wy * GRID_W + wx);
-            unsigned tidx = terrain_tile_index(terrain[ci], bldg[ci], farm_growth[ci], wx, wy, frame);
-            draw_tile_to_fb(fb32, pal, tx, ty, tidx);
+            uint8_t tv = terrain[ci], bv = bldg[ci];
+            draw_terrain_cell_to_base(fb, fb32, pal, terrain, weather, tv, bv, farm_growth[ci],
+                                      tx, ty, wx, wy, frame, wphase, eclipse);
+            if (show_terr) {
+                apply_territory_overlay_tile(fb, territory, tx, ty, wx, wy);
+            }
             if (ty < 45) {
-                g_tile_sig[ty * 80 + tx] = cell_sig(terrain[ci], res[ci], amt[ci], bldg[ci], owner[ci], farm_growth[ci]);
+                g_tile_sig[ty * 80 + tx] = cell_sig(tv, res[ci], amt[ci], bv, owner[ci], farm_growth[ci]);
             }
         }
     }
@@ -356,6 +773,8 @@ static void rebuild_base_layer(
     g_base_eclipse = eclipse;
     g_base_tree_stage = tree_stage;
     g_base_frame = frame;
+    g_base_wstep = 99999u;
+    g_base_view = view_mode;
     g_bank_dirty_full[0] = 1;
     g_bank_dirty_full[1] = 1;
     g_vdma_full_frames++;
@@ -382,14 +801,20 @@ static void draw_hud_line(uint16_t *fb, int y0, const char *str, uint16_t fg, ui
     }
 }
 
-static void draw_hud_bar(uint16_t *fb, uint32_t tick, unsigned pop, unsigned year,
+static void draw_hud_bar(uint16_t *fb, unsigned back_bank, int force_redraw,
+                         uint32_t tick, unsigned pop, unsigned year,
                          unsigned tribes, unsigned stage, unsigned vitality,
-                         int auto_cam, unsigned speed_idx, int repro_locked) {
+                         int auto_cam, unsigned speed_idx, int repro_locked,
+                         unsigned view_mode, unsigned cam_wx) {
     static const char *const spd_names[5] = { "1X", "2X", "4X", "8X", "PAUSE" };
+    static const char *const view_names[4] = { "LOC", "GLB", "L-TER", "G-TER" };
+    static const char *const wx_names[5] = { "CLR", "BRZ", "RAIN", "STRM", "DRT" };
     char line1[97];
     char line2[97];
     snprintf(line1, sizeof(line1),
-        "SILICONARIUM | CRESCENT BAY | M3 PLY2D | CAM:%-5s | SPD:%-5s %s",
+        "SILICONARIUM | PLY2D | VIEW:%-5s | WX:%-4s | CAM:%-5s | SPD:%-5s %s",
+        view_names[view_mode & 3u],
+        wx_names[cam_wx < 5u ? cam_wx : 0u],
         auto_cam ? "AUTO" : "FIXED",
         spd_names[speed_idx < 5u ? speed_idx : 0u],
         repro_locked ? "[LOCK]" : "");
@@ -402,27 +827,58 @@ static void draw_hud_bar(uint16_t *fb, uint32_t tick, unsigned pop, unsigned yea
     uint16_t fg1 = g_pal565[20];
     uint16_t fg2 = (speed_idx == 4u) ? g_pal565[22] : (repro_locked ? g_pal565[26] : g_pal565[31]);
 
+    if (strcmp(line1, g_last_hud1) != 0 || strcmp(line2, g_last_hud2) != 0 || fg2 != g_last_hud_fg2) {
+        strncpy(g_last_hud1, line1, sizeof(g_last_hud1) - 1u);
+        g_last_hud1[sizeof(g_last_hud1) - 1u] = 0;
+        strncpy(g_last_hud2, line2, sizeof(g_last_hud2) - 1u);
+        g_last_hud2[sizeof(g_last_hud2) - 1u] = 0;
+        g_last_hud_fg2 = fg2;
+        g_hud_dirty[0] = 1;
+        g_hud_dirty[1] = 1;
+    }
+
+    if (!force_redraw && !g_hud_dirty[back_bank]) return;
+
     uint16_t *srow = fb + HUD_Y * (int)VDMA_W;
     for (unsigned x = 0; x < VDMA_W; x++) srow[x] = sep;
     draw_hud_line(fb, HUD_Y + 1, line1, fg1, bg);
     draw_hud_line(fb, HUD_Y + 9, line2, fg2, bg);
+    // Clear final row y=359 (HUD_Y + 17) so bank0 and bank1 never hold stale boot pattern!
+    uint16_t *last_row = fb + (HUD_Y + 17) * (int)VDMA_W;
+    for (unsigned x = 0; x < VDMA_W; x++) last_row[x] = bg;
     dcache_flush_range((uint32_t)(fb + HUD_Y * (int)VDMA_W), VDMA_W * 18u * 2u);
+    g_hud_dirty[back_bank] = 0;
 }
 
 void vdma_render_world(
     const uint8_t *terrain, const uint8_t *res, const uint8_t *amt,
     const uint8_t *species, const uint8_t *bldg, const uint8_t *owner,
-    const uint8_t *farm_growth,
+    const uint8_t *farm_growth, const uint8_t *territory, const uint8_t *weather,
     int cam_x, int cam_y, unsigned tree_stage, unsigned tick, int eclipse,
+    unsigned l_flash, unsigned l_zone,
     const uint8_t *ent_buf, unsigned ent_count,
     const uint8_t *part_buf, unsigned part_count,
     unsigned pop, unsigned year, unsigned tribes, unsigned vitality,
-    int auto_cam, unsigned speed_idx, int repro_locked) {
+    int auto_cam, unsigned speed_idx, int repro_locked, unsigned view_mode) {
     if (!g_atlas_ok) return;
     volatile uint32_t *vdma = (volatile uint32_t *)VDMA_BASE;
+    view_mode &= 3u;
+    int is_global = (view_mode == 1u || view_mode == 3u);
+    int show_terr = (view_mode == 2u || view_mode == 3u);
+    unsigned cam_wx = zone_weather_at(weather, cam_x + 40, cam_y + 22);
 
     // Wait only if a previous vblank flip is still pending so we never draw into the scanout bank.
-    while (vdma[1] & 2u) {}
+    // Bounded timeout prevents stalling MicroBlaze if physical RESET temporarily halts pixel_clk.
+    uint32_t tp0 = prof_ticks_now();
+    unsigned wait_cnt = 0;
+    while (vdma[1] & 2u) {
+        if (++wait_cnt >= 250000u) {
+            g_vdma_timeouts++;
+            return;
+        }
+    }
+    uint32_t tp1 = prof_ticks_now();
+    g_prof_wait += prof_delta(tp0, tp1);
 
     uint32_t st = vdma[1];
     unsigned active_bank = st & 1u;
@@ -431,24 +887,46 @@ void vdma_render_world(
     uint16_t *fb = (uint16_t *)back_addr;
     const uint16_t *base_fb = (const uint16_t *)BASE_FB;
     unsigned frame = (tick >> 4) & 1u;
+    unsigned wphase = tick >> 3;   // Calm, slow ocean glide: 1 px every 8 ticks
+    unsigned wstep  = tick >> 1;   // Smooth 8-row-band sweep synced to BOTH banks (half the work)
+    unsigned whash = weather_sig(weather);
     const uint16_t *pal = eclipse ? g_pal_eclipse : g_pal565;
 
     if (g_vdma_frames == 0u) g_vdma_vsync_start = (st >> 16) & 0xffffu;
 
-    int need_rebuild = !g_base_valid || (cam_x != g_base_cam_x) || (cam_y != g_base_cam_y) ||
-                       (eclipse != g_base_eclipse) || (tree_stage != g_base_tree_stage);
-    int water_flipped = (g_base_valid && frame != g_base_frame);
+    int need_rebuild = !g_base_valid || (view_mode != g_base_view) || (eclipse != g_base_eclipse) ||
+                       (whash != g_base_weather_hash) ||
+                       (!is_global && ((cam_x != g_base_cam_x) || (cam_y != g_base_cam_y) || (tree_stage != g_base_tree_stage)));
+    int water_step = (g_base_valid && wstep != g_base_wstep);
     if (need_rebuild) {
-        rebuild_base_layer(terrain, res, amt, species, bldg, owner, farm_growth,
-                           cam_x, cam_y, tree_stage, frame, eclipse);
-    } else if (water_flipped) {
+        if (is_global) {
+            rebuild_global_layer(terrain, res, amt, bldg, owner, territory, wphase, eclipse, view_mode);
+        } else {
+            rebuild_base_layer(terrain, res, amt, species, bldg, owner, farm_growth, territory, weather,
+                               cam_x, cam_y, tree_stage, frame, wphase, eclipse, view_mode);
+        }
+        g_base_weather_hash = whash;
+        g_base_wstep = wstep;
+        g_water_band_dirty[0] = 0;
+        g_water_band_dirty[1] = 0;
+        tile_dirty_clear_bank(0);
+        tile_dirty_clear_bank(1);
+    } else {
         g_base_frame = frame;
+        if (water_step) {
+            uint8_t bbit = (uint8_t)(1u << (wstep & 7u));
+            g_water_band_dirty[0] |= bbit;
+            g_water_band_dirty[1] |= bbit;
+            g_base_wstep = wstep;
+        }
     }
 
     int did_full = g_bank_dirty_full[back_bank];
     if (did_full) {
         memcpy(fb, base_fb, (size_t)VDMA_W * (size_t)HUD_Y * 2u);
         g_bank_dirty_full[back_bank] = 0;
+        g_water_band_dirty[back_bank] = 0;
+        tile_dirty_clear_bank(back_bank);
         g_prev_rect_cnt[back_bank] = 0;
     } else {
         // 1. Restore only previous frame's dynamic sprite/particle rects from clean base_fb.
@@ -458,55 +936,126 @@ void vdma_render_world(
             copy_rect_from_base(fb, base_fb, r->x0, r->y0, r->x1, r->y1);
             dcache_flush_rect(back_addr, r->x0, r->y0, r->x1, r->y1);
         }
-        // 2. Patch any changed static tile OR animated water/moat tile (when water_flipped)
-        for (int ty = 0; ty < 43; ty++) {
-            int wy = cam_y + ty;
-            for (int tx = 0; tx < 80; tx++) {
-                int wx = cam_x + tx;
-                unsigned ci = (unsigned)(wy * GRID_W + wx);
-                uint8_t tv = terrain[ci], bv = bldg[ci];
-                uint16_t sig = cell_sig(tv, res[ci], amt[ci], bv, owner[ci], farm_growth[ci]);
-                int sig_changed = (sig != g_tile_sig[ty * 80 + tx]);
-                int is_water = (tv == 0u || tv == 1u || bv == 8u);
-                if (sig_changed || (water_flipped && is_water)) {
-                    g_tile_sig[ty * 80 + tx] = sig;
-                    unsigned tidx = terrain_tile_index(tv, bv, farm_growth[ci], wx, wy, frame);
-                    draw_tile_to_fb((uint32_t *)BASE_FB, pal, tx, ty, tidx);
-                    int rv = res[ci], sid = -1, flip = 0;
-                    unsigned tr = owner[ci];
-                    if (bv != 0u) sid = building_sprite_id(bv, frame);
-                    else if (rv == 1 && amt[ci] > 0) { sid = tree_sprite_id(species[ci], amt[ci]); flip = ((wx + wy) & 1); }
-                    else if (rv == 2) sid = amt[ci] > 0 ? 16 : 17;
-                    else if (rv == 3 && amt[ci] > 0) sid = tv == 5 ? 22 : 23;
-                    else if (rv == 4) sid = 18;
-                    if (sid >= 0) {
-                        blit_sprite_clip((uint16_t *)BASE_FB, (unsigned)sid, tx * 8 + 4, ty * 8 + 7, tr, flip, 0, eclipse, HUD_Y, 0);
+        uint32_t tp2 = prof_ticks_now();
+        g_prof_restore += prof_delta(tp1, tp2);
+
+        if (is_global) {
+            // Smooth, low-overhead global view refresh (territory & slow water sweep).
+            int rows = HUD_Y / 4;
+            if (rows > GRID_H) rows = GRID_H;
+            uint8_t sync_mask = g_water_band_dirty[back_bank];
+            g_water_band_dirty[back_bank] = 0;
+            for (int b = 0; b < 8; b++) {
+                if (!(sync_mask & (1u << b))) continue;
+                for (int wy = b; wy < rows; wy += 8) {
+                    for (int wx = 0; wx < GRID_W; wx++) {
+                        uint16_t col = global_cell_color(terrain, res, amt, bldg, owner, territory,
+                                                         wx, wy, wphase, eclipse, show_terr);
+                        int y0 = wy * 4, x0 = wx * 4;
+                        for (int r = 0; r < 4; r++) {
+                            uint16_t *dst = ((uint16_t *)BASE_FB) + (y0 + r) * (int)VDMA_W + x0;
+                            dst[0] = col; dst[1] = col; dst[2] = col; dst[3] = col;
+                        }
                     }
-                    int rx0 = tx * 8, ry0 = ty * 8;
-                    copy_rect_from_base(fb, base_fb, rx0, ry0, rx0 + 8, ry0 + 8);
-                    dcache_flush_rect(back_addr, rx0, ry0, rx0 + 8, ry0 + 8);
-                    if (sig_changed) g_bank_dirty_full[active_bank] = 1;
+                    copy_rect_from_base(fb, base_fb, 0, wy * 4, (int)VDMA_W, wy * 4 + 4);
+                    dcache_flush_rect(back_addr, 0, wy * 4, (int)VDMA_W, wy * 4 + 4);
+                }
+            }
+        } else {
+            // 2. Update BASE_FB for current 1/8 band once, then sync ONLY dirty tiles & dirty bands
+            //    to back_bank. Never triggers a full-screen 437KB rebuild on single-tile changes!
+            uint8_t update_band = water_step ? (uint8_t)(1u << (wstep & 7u)) : 0u;
+            uint8_t sync_mask = g_water_band_dirty[back_bank];
+            g_water_band_dirty[back_bank] = 0;
+            for (int ty = 0; ty < 43; ty++) {
+                int wy = cam_y + ty;
+                uint8_t row_bit = (uint8_t)(1u << (wy & 7));
+                int do_wave_gen = (update_band & row_bit) != 0u;
+                int do_wave_sync = (sync_mask & row_bit) != 0u;
+                for (int tx = 0; tx < 80; tx++) {
+                    int wx = cam_x + tx;
+                    unsigned ci = (unsigned)(wy * GRID_W + wx);
+                    unsigned ti = (unsigned)(ty * 80 + tx);
+                    uint8_t tv = terrain[ci], bv = bldg[ci];
+                    uint16_t sig = cell_sig(tv, res[ci], amt[ci], bv, owner[ci], farm_growth[ci]);
+                    int sig_changed = (sig != g_tile_sig[ti]);
+                    int is_water = (tv <= 1u || bv == 8u || bv == 11u);
+                    if (sig_changed || (do_wave_gen && is_water)) {
+                        g_tile_sig[ti] = sig;
+                        draw_terrain_cell_to_base((uint16_t *)BASE_FB, (uint32_t *)BASE_FB, pal,
+                                                  terrain, weather, tv, bv, farm_growth[ci],
+                                                  tx, ty, wx, wy, frame, wphase, eclipse);
+                        if (show_terr) {
+                            apply_territory_overlay_tile((uint16_t *)BASE_FB, territory, tx, ty, wx, wy);
+                        }
+                        int rv = res[ci], sid = -1, flip = 0;
+                        unsigned tr = owner[ci];
+                        if (bv != 0u) sid = building_sprite_id(bv, frame);
+                        else if (rv == 1 && amt[ci] > 0) { sid = tree_sprite_id(species[ci], amt[ci]); flip = ((wx + wy) & 1); }
+                        else if (rv == 2) sid = amt[ci] > 0 ? 16 : 17;
+                        else if (rv == 3 && amt[ci] > 0) sid = tv == 5 ? 22 : 23;
+                        else if (rv == 4) sid = 18;
+                        if (sid >= 0) {
+                            blit_sprite_clip((uint16_t *)BASE_FB, (unsigned)sid, tx * 8 + 4, ty * 8 + 7, tr, flip, 0, eclipse, HUD_Y, 0);
+                        }
+                        if (sig_changed) {
+                            tile_dirty_set(active_bank, ti);
+                            g_prof_tile_upd++;
+                        }
+                    }
+                    int sync_dirty = tile_dirty_take(back_bank, ti);
+                    if (sig_changed || sync_dirty || (do_wave_sync && is_water)) {
+                        int rx0 = tx * 8, ry0 = ty * 8;
+                        copy_rect_from_base(fb, base_fb, rx0, ry0, rx0 + 8, ry0 + 8);
+                        dcache_flush_rect(back_addr, rx0, ry0, rx0 + 8, ry0 + 8);
+                    }
                 }
             }
         }
+        uint32_t tp3 = prof_ticks_now();
+        g_prof_water += prof_delta(tp2, tp3);
     }
 
-    // 3. Draw dynamic OAM entities & record dirty rects for next time this bank is written.
+    uint32_t tp_ent0 = prof_ticks_now();
+
+    // 3. Draw dynamic OAM entities (in global views draw crisp 2x2 live blips).
     unsigned new_cnt = 0;
-    for (unsigned i = 0; i < ent_count; i++) {
-        const uint8_t *p = ent_buf + i * 6u;
-        uint32_t lo = (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
-        int sx = (int)(lo & 0x3ffu) - 16;
-        int sy = (int)((lo >> 10) & 0x1ffu) - 16;
-        unsigned sp = (lo >> 19) & 0x7fu;
-        unsigned tribe = (lo >> 26) & 0x7u;
-        int flip = (int)((lo >> 29) & 1u);
-        int flash = (int)((lo >> 30) & 1u);
-        DirtyRect dr = { 0, 0, 0, 0 };
-        blit_sprite_clip(fb, sp, sx, sy, tribe, flip, flash, eclipse, HUD_Y, &dr);
-        if (dr.x1 > dr.x0 && dr.y1 > dr.y0) {
-            if (!did_full) dcache_flush_rect(back_addr, dr.x0, dr.y0, dr.x1, dr.y1);
-            if (new_cnt < MAX_RECTS) g_prev_rects[back_bank][new_cnt++] = dr;
+    if (!is_global) {
+        for (unsigned i = 0; i < ent_count; i++) {
+            const uint8_t *p = ent_buf + i * 6u;
+            uint32_t lo = (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+            int sx = (int)(lo & 0x3ffu) - 16;
+            int sy = (int)((lo >> 10) & 0x1ffu) - 16;
+            unsigned sp = (lo >> 19) & 0x7fu;
+            unsigned tribe = (lo >> 26) & 0x7u;
+            int flip = (int)((lo >> 29) & 1u);
+            int flash = (int)((lo >> 30) & 1u);
+            DirtyRect dr = { 0, 0, 0, 0 };
+            blit_sprite_clip(fb, sp, sx, sy, tribe, flip, flash, eclipse, HUD_Y, &dr);
+            if (dr.x1 > dr.x0 && dr.y1 > dr.y0) {
+                if (!did_full) dcache_flush_rect(back_addr, dr.x0, dr.y0, dr.x1, dr.y1);
+                if (new_cnt < MAX_RECTS) g_prev_rects[back_bank][new_cnt++] = dr;
+            }
+        }
+    } else {
+        for (unsigned i = 0; i < ent_count; i++) {
+            const uint8_t *p = ent_buf + i * 6u;
+            uint32_t lo = (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+            int sx = ((int)(lo & 0x3ffu) - 16) / 2 + cam_x * 4;
+            int sy = ((int)((lo >> 10) & 0x1ffu) - 16) / 2 + cam_y * 4;
+            unsigned tribe = (lo >> 26) & 0x7u;
+            if (sx >= 0 && sx + 1 < (int)VDMA_W && sy >= 0 && sy + 1 < HUD_Y) {
+                uint16_t col = (tribe > 0u && tribe < 7u) ? g_dye565[tribe * 4u + 2u] : g_pal565[31];
+                fb[sy * (int)VDMA_W + sx] = col;
+                fb[sy * (int)VDMA_W + sx + 1] = col;
+                fb[(sy + 1) * (int)VDMA_W + sx] = col;
+                fb[(sy + 1) * (int)VDMA_W + sx + 1] = col;
+                if (!did_full) dcache_flush_rect(back_addr, sx, sy, sx + 2, sy + 2);
+                if (new_cnt < MAX_RECTS) {
+                    DirtyRect dr = { (int16_t)sx, (int16_t)sy, (int16_t)(sx + 2), (int16_t)(sy + 2) };
+                    g_prev_rects[back_bank][new_cnt++] = dr;
+                }
+            }
         }
     }
 
@@ -528,14 +1077,67 @@ void vdma_render_world(
             }
         }
     }
+    uint32_t tp_wx0 = prof_ticks_now();
+    g_prof_ent += prof_delta(tp_ent0, tp_wx0);
+
+    // 4b. Dynamic weather rain streaks in active RAIN/STORM zones (sparse, never touches BASE_FB).
+    if (!is_global && weather) {
+        uint16_t rain_col = pack565(18, 42, 27);
+        uint16_t storm_col = pack565(22, 48, 30);
+        for (unsigned k = 0; k < 20u && new_cnt < MAX_RECTS; k++) {
+            int rx = (int)((k * 137u + tick * 7u) % VDMA_W);
+            int ry = (int)((k * 89u + tick * 11u) % (HUD_Y - 4));
+            uint8_t lw = zone_weather_at(weather, cam_x + (rx >> 3), cam_y + (ry >> 3));
+            if (lw != 2u && lw != 3u) continue;
+            if (lw == 2u && (k & 1u)) continue;
+            uint16_t rc = (lw == 3u) ? storm_col : rain_col;
+            int len = (lw == 3u) ? 4 : 3;
+            for (int s = 0; s < len; s++) {
+                int px = rx - s;
+                int py = ry + s;
+                if (px >= 0 && px < (int)VDMA_W && py >= 0 && py < HUD_Y) {
+                    fb[py * (int)VDMA_W + px] = rc;
+                }
+            }
+            int x0 = rx - len + 1; if (x0 < 0) x0 = 0;
+            if (!did_full) dcache_flush_rect(back_addr, x0, ry, rx + 1, ry + len);
+            DirtyRect dr = { (int16_t)x0, (int16_t)ry, (int16_t)(rx + 1), (int16_t)(ry + len) };
+            g_prev_rects[back_bank][new_cnt++] = dr;
+        }
+        // Subtle lightning highlight bar in active lightningZone (never harsh full-screen white).
+        if (l_flash > 0u && l_zone < 40u) {
+            int lzx = (int)(l_zone % 8u) * 20;
+            int lzy = (int)(l_zone / 8u) * 18;
+            int bx = (lzx + 10 - cam_x) * 8;
+            int by = (lzy + 2 - cam_y) * 8;
+            if (bx >= 2 && bx < (int)VDMA_W - 2 && by >= 0 && by < HUD_Y - 24) {
+                uint16_t bolt = brighten565_soft(g_pal565[4]);
+                for (int s = 0; s < 22; s += 2) {
+                    int px = bx + ((s & 4) ? 1 : -1);
+                    int py = by + s;
+                    if (py < HUD_Y) {
+                        fb[py * (int)VDMA_W + px] = bolt;
+                        if (py + 1 < HUD_Y) fb[(py + 1) * (int)VDMA_W + px] = bolt;
+                    }
+                }
+                if (!did_full) dcache_flush_rect(back_addr, bx - 2, by, bx + 3, by + 24);
+                DirtyRect dr = { (int16_t)(bx - 2), (int16_t)by, (int16_t)(bx + 3), (int16_t)(by + 24) };
+                if (new_cnt < MAX_RECTS) g_prev_rects[back_bank][new_cnt++] = dr;
+            }
+        }
+    }
     g_prev_rect_cnt[back_bank] = new_cnt;
 
     if (did_full) {
         dcache_flush_range(back_addr, (uint32_t)VDMA_W * (uint32_t)HUD_Y * 2u);
     }
 
-    // 5. Crisp 18px bottom HUD bar (always synced with live simulation & KEY1-KEY4 states).
-    draw_hud_bar(fb, tick, pop, year, tribes, tree_stage, vitality, auto_cam, speed_idx, repro_locked);
+    uint32_t tp_hud0 = prof_ticks_now();
+    g_prof_wx += prof_delta(tp_wx0, tp_hud0);
+
+    // 5. Crisp 18px bottom HUD bar (cached per bank; only flushes DDR3 when text/color changes).
+    draw_hud_bar(fb, back_bank, did_full, tick, pop, year, tribes, tree_stage, vitality, auto_cam, speed_idx, repro_locked, view_mode, cam_wx);
+    g_prof_hud += prof_delta(tp_hud0, prof_ticks_now());
 
     vdma[0] = 0x3u; // enable + tear-free vblank page flip
     g_vdma_frames++;
