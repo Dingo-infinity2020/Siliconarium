@@ -2040,18 +2040,24 @@ static JSValue update_npcs_c(JSContext *ctx, JSValueConst world, int argc, JSVal
             live.npc_cooldown[id] == 0 && live.npc_hunger[id] < breed_cut && total_pop < MAX_NPCS) {
             int mate = find_nearby_mate_c(id, tx, ty, tribe);
             if (mate != -1 && live.npc_age[mate] >= NPC_CHILD_AGE_TICKS) {
-                uint16_t cg = mutate_genes_c(live.npc_genes[id], live.npc_genes[mate]);
-                unsigned cr = pick_role_from_genes_c(cg, trait);
-                int cid = spawn_npc_c(tribe, cr, live.npc_x[id], live.npc_y[id], cg, 1);
-                if (cid != -1) {
-                    int nh = live.npc_hunger[id] + 45;
-                    live.npc_hunger[id] = (uint8_t)(nh > 255 ? 255 : nh);
+                // ~1/3 natural birth rate: 1/3 chance to conceive per 175-tick cycle, 2/3 wait full cooldown.
+                if (lfsr_next_range_raw(3) != 0) {
                     live.npc_cooldown[id] = 175;
                     live.npc_cooldown[mate] = 175;
-                    live.tribe_pop[tribe]++;
-                    total_pop++;
-                    live.tribe_births[tribe]++;
-                    spawn_particle_raw(tx * 8 + 4, ty * 8 + 1, 0, -1, 9, 31);
+                } else {
+                    uint16_t cg = mutate_genes_c(live.npc_genes[id], live.npc_genes[mate]);
+                    unsigned cr = pick_role_from_genes_c(cg, trait);
+                    int cid = spawn_npc_c(tribe, cr, live.npc_x[id], live.npc_y[id], cg, 1);
+                    if (cid != -1) {
+                        int nh = live.npc_hunger[id] + 45;
+                        live.npc_hunger[id] = (uint8_t)(nh > 255 ? 255 : nh);
+                        live.npc_cooldown[id] = 175;
+                        live.npc_cooldown[mate] = 175;
+                        live.tribe_pop[tribe]++;
+                        total_pop++;
+                        live.tribe_births[tribe]++;
+                        spawn_particle_raw(tx * 8 + 4, ty * 8 + 1, 0, -1, 9, 31);
+                    }
                 }
             }
         }
@@ -3297,7 +3303,7 @@ static void project_and_publish(
 
 int main(void) {
     board_init(); setvbuf(stdout, NULL, _IONBF, 0);
-    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M3_WX_OPT\r\n");
+    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M3_FAST_HUD\r\n");
     JSRuntime *runtime = JS_NewRuntime();
     if (!runtime) { printf("FAULT runtime allocation\r\n"); return 1; }
     JS_SetMemoryLimit(runtime, 96 * 1024 * 1024); JS_SetMaxStackSize(runtime, 512 * 1024);

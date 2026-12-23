@@ -4406,25 +4406,30 @@ export class SimWorld {
     ) {
       const mateId = this.findNearbyMate(id, tx, ty, tribe);
       if (mateId !== -1 && this.npcAge[mateId] >= SIM_RULES.npcChildAgeTicks) {
-        const childGenes = this.mutateGenes(this.npcGenes[id], this.npcGenes[mateId]);
-        const childRole = this.pickRoleFromGenes(childGenes, trait);
-        const childId = this.spawnNpc(tribe, childRole, this.npcX[id], this.npcY[id], childGenes, true);
-        if (childId !== -1) {
-          this.npcHunger[id] = Math.min(255, this.npcHunger[id] + 45);
+        if (this.lfsr.nextRange(3) !== 0) {
           this.npcCooldown[id] = SIM_RULES.breedCooldownTicks;
           this.npcCooldown[mateId] = SIM_RULES.breedCooldownTicks;
-          this.tribePop[tribe]++;
-          this.totalPop++;
-          this.tribeBirths[tribe]++;
-          this.spawnParticle(tx * 8 + 4, ty * 8 + 1, 0, -1, 9, 31);
-          if (this.tribePop[tribe] % 25 === 0) {
-            this.pushChronicle(
-              'life',
-              tribe,
-              tx,
-              ty,
-              `人丁兴旺：${this.tribeNames[tribe]}人口突破 ${this.tribePop[tribe]} 人！`
-            );
+        } else {
+          const childGenes = this.mutateGenes(this.npcGenes[id], this.npcGenes[mateId]);
+          const childRole = this.pickRoleFromGenes(childGenes, trait);
+          const childId = this.spawnNpc(tribe, childRole, this.npcX[id], this.npcY[id], childGenes, true);
+          if (childId !== -1) {
+            this.npcHunger[id] = Math.min(255, this.npcHunger[id] + 45);
+            this.npcCooldown[id] = SIM_RULES.breedCooldownTicks;
+            this.npcCooldown[mateId] = SIM_RULES.breedCooldownTicks;
+            this.tribePop[tribe]++;
+            this.totalPop++;
+            this.tribeBirths[tribe]++;
+            this.spawnParticle(tx * 8 + 4, ty * 8 + 1, 0, -1, 9, 31);
+            if (this.tribePop[tribe] % 25 === 0) {
+              this.pushChronicle(
+                'life',
+                tribe,
+                tx,
+                ty,
+                `人丁兴旺：${this.tribeNames[tribe]}人口突破 ${this.tribePop[tribe]} 人！`
+              );
+            }
           }
         }
       }

@@ -69,9 +69,9 @@ static unsigned g_base_weather_hash = 0;
 static DirtyRect g_prev_rects[2][MAX_RECTS];
 static unsigned  g_prev_rect_cnt[2] = { 0, 0 };
 static uint16_t  g_tile_sig[80 * 45];
-static char      g_last_hud1[97];
-static char      g_last_hud2[97];
-static uint16_t  g_last_hud_fg2 = 0;
+static char      g_hud_cache1[2][97];
+static char      g_hud_cache2[2][97];
+static uint16_t  g_hud_fg2_bank[2] = { 0, 0 };
 static int       g_hud_dirty[2] = { 1, 1 };
 static uint32_t  g_vdma_timeouts = 0;
 
@@ -150,9 +150,20 @@ static void copy_rect_from_base(uint16_t *dst_fb, const uint16_t *src_fb,
     if (x1 > (int)VDMA_W) x1 = (int)VDMA_W;
     if (y1 > HUD_Y) y1 = HUD_Y;
     if (x0 >= x1 || y0 >= y1) return;
-    size_t bytes = (size_t)(x1 - x0) * 2u;
-    for (int y = y0; y < y1; y++) {
-        memcpy(dst_fb + y * (int)VDMA_W + x0, src_fb + y * (int)VDMA_W + x0, bytes);
+    int w = x1 - x0;
+    if (w >= 4 && ((x0 & 1) == 0) && ((w & 1) == 0)) {
+        int w32 = w >> 1;
+        for (int y = y0; y < y1; y++) {
+            uint32_t *d = (uint32_t *)(dst_fb + y * (int)VDMA_W + x0);
+            const uint32_t *s = (const uint32_t *)(src_fb + y * (int)VDMA_W + x0);
+            for (int i = 0; i < w32; i++) d[i] = s[i];
+        }
+    } else {
+        for (int y = y0; y < y1; y++) {
+            uint16_t *d = dst_fb + y * (int)VDMA_W + x0;
+            const uint16_t *s = src_fb + y * (int)VDMA_W + x0;
+            for (int i = 0; i < w; i++) d[i] = s[i];
+        }
     }
 }
 
@@ -221,9 +232,9 @@ int vdma_atlas_init(void) {
     tile_dirty_clear_bank(1);
     g_prev_rect_cnt[0] = 0;
     g_prev_rect_cnt[1] = 0;
-    g_last_hud1[0] = 0;
-    g_last_hud2[0] = 0;
-    g_last_hud_fg2 = 0;
+    g_hud_cache1[0][0] = 0; g_hud_cache1[1][0] = 0;
+    g_hud_cache2[0][0] = 0; g_hud_cache2[1][0] = 0;
+    g_hud_fg2_bank[0] = 0;  g_hud_fg2_bank[1] = 0;
     g_hud_dirty[0] = 1;
     g_hud_dirty[1] = 1;
     g_vdma_timeouts = 0;
@@ -244,9 +255,9 @@ void vdma_invalidate_all(void) {
     tile_dirty_clear_bank(1);
     g_prev_rect_cnt[0] = 0;
     g_prev_rect_cnt[1] = 0;
-    g_last_hud1[0] = 0;
-    g_last_hud2[0] = 0;
-    g_last_hud_fg2 = 0;
+    g_hud_cache1[0][0] = 0; g_hud_cache1[1][0] = 0;
+    g_hud_cache2[0][0] = 0; g_hud_cache2[1][0] = 0;
+    g_hud_fg2_bank[0] = 0;  g_hud_fg2_bank[1] = 0;
     g_hud_dirty[0] = 1;
     g_hud_dirty[1] = 1;
 }
@@ -780,24 +791,86 @@ static void rebuild_base_layer(
     g_vdma_full_frames++;
 }
 
-static void draw_hud_line(uint16_t *fb, int y0, const char *str, uint16_t fg, uint16_t bg) {
-    for (int r = 0; r < 8; r++) {
-        uint16_t *row = fb + (y0 + r) * (int)VDMA_W;
-        for (unsigned x = 0; x < VDMA_W; x++) row[x] = bg;
+static int hud_append_str(char *dst, int pos, const char *s, int width) {
+    int n = 0;
+    while (s[n] && (width <= 0 || n < width)) {
+        dst[pos++] = s[n++];
     }
-    int x = 4;
-    for (int i = 0; str[i] && x + 5 < (int)VDMA_W; i++, x += 6) {
-        unsigned ch = (unsigned char)str[i];
-        if (ch < 32u || ch > 126u) continue;
-        const uint8_t *cols = FONT5X7 + (ch - 32u) * 5u;
-        for (int c = 0; c < 5; c++) {
-            uint8_t bits = cols[c];
-            for (int r = 0; r < 7; r++) {
-                if (bits & (1u << r)) {
-                    fb[(y0 + r) * (int)VDMA_W + x + c] = fg;
-                }
-            }
+    while (width > 0 && n < width) {
+        dst[pos++] = ' ';
+        n++;
+    }
+    return pos;
+}
+
+static int hud_append_u32(char *dst, int pos, uint32_t v, int width) {
+    char tmp[10];
+    int len = 0;
+    do {
+        tmp[len++] = (char)('0' + (v % 10u));
+        v /= 10u;
+    } while (v != 0u && len < 10);
+    while (len < width) tmp[len++] = '0';
+    for (int i = len - 1; i >= 0; i--) dst[pos++] = tmp[i];
+    return pos;
+}
+
+static void draw_hud_char_cell(uint16_t *fb, int y0, int x0, char ch, uint16_t fg, uint16_t bg) {
+    unsigned u = (unsigned char)ch;
+    const uint8_t *cols = (u >= 32u && u <= 126u) ? (FONT5X7 + (u - 32u) * 5u) : 0;
+    for (int r = 0; r < 8; r++) {
+        uint16_t *dst = fb + (y0 + r) * (int)VDMA_W + x0;
+        if (!cols || r == 7) {
+            dst[0] = bg; dst[1] = bg; dst[2] = bg; dst[3] = bg; dst[4] = bg; dst[5] = bg;
+        } else {
+            uint8_t m = (uint8_t)(1u << r);
+            dst[0] = (cols[0] & m) ? fg : bg;
+            dst[1] = (cols[1] & m) ? fg : bg;
+            dst[2] = (cols[2] & m) ? fg : bg;
+            dst[3] = (cols[3] & m) ? fg : bg;
+            dst[4] = (cols[4] & m) ? fg : bg;
+            dst[5] = bg;
         }
+    }
+}
+
+static void draw_hud_line_diff(uint16_t *fb, int y0, const char *str, char *cache,
+                               int full, uint16_t fg, uint16_t bg) {
+    if (full) {
+        uint32_t bg2 = ((uint32_t)bg << 16) | bg;
+        for (int r = 0; r < 8; r++) {
+            uint32_t *row = (uint32_t *)(fb + (y0 + r) * (int)VDMA_W);
+            for (unsigned x = 0; x < VDMA_W / 2u; x++) row[x] = bg2;
+        }
+        for (int i = 0; i < 96; i++) cache[i] = ' ';
+        cache[96] = 0;
+    }
+    int dirty_x0 = (int)VDMA_W, dirty_x1 = 0;
+    int i = 0;
+    for (; str[i] && i < 96; i++) {
+        if (full || str[i] != cache[i]) {
+            int x0 = 4 + i * 6;
+            if (x0 + 6 <= (int)VDMA_W) {
+                draw_hud_char_cell(fb, y0, x0, str[i], fg, bg);
+                if (x0 < dirty_x0) dirty_x0 = x0;
+                if (x0 + 6 > dirty_x1) dirty_x1 = x0 + 6;
+            }
+            cache[i] = str[i];
+        }
+    }
+    for (; i < 96; i++) {
+        if (cache[i] != ' ') {
+            int x0 = 4 + i * 6;
+            if (x0 + 6 <= (int)VDMA_W) {
+                draw_hud_char_cell(fb, y0, x0, ' ', fg, bg);
+                if (x0 < dirty_x0) dirty_x0 = x0;
+                if (x0 + 6 > dirty_x1) dirty_x1 = x0 + 6;
+            }
+            cache[i] = ' ';
+        }
+    }
+    if (!full && dirty_x1 > dirty_x0) {
+        dcache_flush_rect((uint32_t)fb, dirty_x0, y0, dirty_x1, y0 + 8);
     }
 }
 
@@ -811,42 +884,57 @@ static void draw_hud_bar(uint16_t *fb, unsigned back_bank, int force_redraw,
     static const char *const wx_names[5] = { "CLR", "BRZ", "RAIN", "STRM", "DRT" };
     char line1[97];
     char line2[97];
-    snprintf(line1, sizeof(line1),
-        "SILICONARIUM | PLY2D | VIEW:%-5s | WX:%-4s | CAM:%-5s | SPD:%-5s %s",
-        view_names[view_mode & 3u],
-        wx_names[cam_wx < 5u ? cam_wx : 0u],
-        auto_cam ? "AUTO" : "FIXED",
-        spd_names[speed_idx < 5u ? speed_idx : 0u],
-        repro_locked ? "[LOCK]" : "");
-    snprintf(line2, sizeof(line2),
-        "T=%06lu  P=%03u  Y=%03u  A=%u  S=%u  V=%03u   KEY1:CAM KEY2:SPD KEY3:LOCK KEY4:VIEW",
-        (unsigned long)tick, pop, year, tribes, stage, vitality);
+    int p1 = 0;
+    p1 = hud_append_str(line1, p1, "SILICONARIUM | PLY2D | VIEW:", 0);
+    p1 = hud_append_str(line1, p1, view_names[view_mode & 3u], 5);
+    p1 = hud_append_str(line1, p1, " | WX:", 0);
+    p1 = hud_append_str(line1, p1, wx_names[cam_wx < 5u ? cam_wx : 0u], 4);
+    p1 = hud_append_str(line1, p1, " | CAM:", 0);
+    p1 = hud_append_str(line1, p1, auto_cam ? "AUTO" : "FIXED", 5);
+    p1 = hud_append_str(line1, p1, " | SPD:", 0);
+    p1 = hud_append_str(line1, p1, spd_names[speed_idx < 5u ? speed_idx : 0u], 5);
+    if (repro_locked) p1 = hud_append_str(line1, p1, " [LOCK]", 0);
+    line1[p1] = 0;
+
+    int p2 = 0;
+    p2 = hud_append_str(line2, p2, "T=", 0);
+    p2 = hud_append_u32(line2, p2, tick, 6);
+    p2 = hud_append_str(line2, p2, "  P=", 0);
+    p2 = hud_append_u32(line2, p2, pop, 3);
+    p2 = hud_append_str(line2, p2, "  Y=", 0);
+    p2 = hud_append_u32(line2, p2, year, 3);
+    p2 = hud_append_str(line2, p2, "  A=", 0);
+    p2 = hud_append_u32(line2, p2, tribes, 1);
+    p2 = hud_append_str(line2, p2, "  S=", 0);
+    p2 = hud_append_u32(line2, p2, stage, 1);
+    p2 = hud_append_str(line2, p2, "  V=", 0);
+    p2 = hud_append_u32(line2, p2, vitality, 3);
+    p2 = hud_append_str(line2, p2, "   KEY1:CAM KEY2:SPD KEY3:LOCK KEY4:VIEW", 0);
+    line2[p2] = 0;
 
     uint16_t sep = g_pal565[19];
     uint16_t bg  = g_pal565[0];
     uint16_t fg1 = g_pal565[20];
     uint16_t fg2 = (speed_idx == 4u) ? g_pal565[22] : (repro_locked ? g_pal565[26] : g_pal565[31]);
 
-    if (strcmp(line1, g_last_hud1) != 0 || strcmp(line2, g_last_hud2) != 0 || fg2 != g_last_hud_fg2) {
-        strncpy(g_last_hud1, line1, sizeof(g_last_hud1) - 1u);
-        g_last_hud1[sizeof(g_last_hud1) - 1u] = 0;
-        strncpy(g_last_hud2, line2, sizeof(g_last_hud2) - 1u);
-        g_last_hud2[sizeof(g_last_hud2) - 1u] = 0;
-        g_last_hud_fg2 = fg2;
-        g_hud_dirty[0] = 1;
-        g_hud_dirty[1] = 1;
+    int full = force_redraw || g_hud_dirty[back_bank];
+    int full2 = full || (fg2 != g_hud_fg2_bank[back_bank]);
+    if (full) {
+        uint32_t sep2 = ((uint32_t)sep << 16) | sep;
+        uint32_t *srow = (uint32_t *)(fb + HUD_Y * (int)VDMA_W);
+        for (unsigned x = 0; x < VDMA_W / 2u; x++) srow[x] = sep2;
+        uint32_t bg2 = ((uint32_t)bg << 16) | bg;
+        uint32_t *last_row = (uint32_t *)(fb + (HUD_Y + 17) * (int)VDMA_W);
+        for (unsigned x = 0; x < VDMA_W / 2u; x++) last_row[x] = bg2;
     }
-
-    if (!force_redraw && !g_hud_dirty[back_bank]) return;
-
-    uint16_t *srow = fb + HUD_Y * (int)VDMA_W;
-    for (unsigned x = 0; x < VDMA_W; x++) srow[x] = sep;
-    draw_hud_line(fb, HUD_Y + 1, line1, fg1, bg);
-    draw_hud_line(fb, HUD_Y + 9, line2, fg2, bg);
-    // Clear final row y=359 (HUD_Y + 17) so bank0 and bank1 never hold stale boot pattern!
-    uint16_t *last_row = fb + (HUD_Y + 17) * (int)VDMA_W;
-    for (unsigned x = 0; x < VDMA_W; x++) last_row[x] = bg;
-    dcache_flush_range((uint32_t)(fb + HUD_Y * (int)VDMA_W), VDMA_W * 18u * 2u);
+    draw_hud_line_diff(fb, HUD_Y + 1, line1, g_hud_cache1[back_bank], full, fg1, bg);
+    draw_hud_line_diff(fb, HUD_Y + 9, line2, g_hud_cache2[back_bank], full2, fg2, bg);
+    if (full) {
+        dcache_flush_range((uint32_t)(fb + HUD_Y * (int)VDMA_W), VDMA_W * 18u * 2u);
+    } else if (full2) {
+        dcache_flush_range((uint32_t)(fb + (HUD_Y + 9) * (int)VDMA_W), VDMA_W * 8u * 2u);
+    }
+    g_hud_fg2_bank[back_bank] = fg2;
     g_hud_dirty[back_bank] = 0;
 }
 
