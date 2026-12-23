@@ -24,7 +24,6 @@ void uart_clear_rx(uint32_t base) { uart_regs(base)[3]=2; }
 
 void board_init(void) {
     uart_regs(CONSOLE_UART)[3]=3;
-    uart_regs(MAP_UART)[3]=3;
 }
 
 extern unsigned char __heap_start[];

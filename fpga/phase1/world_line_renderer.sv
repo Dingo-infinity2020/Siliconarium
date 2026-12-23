@@ -18,7 +18,17 @@ module world_line_renderer #(
     input  wire        map_check_read,
     input  wire [13:0] map_check_addr,
     output wire [55:0] map_check_data,
-    output logic       sprite_budget_cut
+    output logic       sprite_budget_cut,
+    // Dynamic visual overlay inputs (camera, animation tick, OAM entities & particles)
+    input  wire [7:0]  cam_x,
+    input  wire [6:0]  cam_y,
+    input  wire [15:0] anim_tick,
+    input  wire [8:0]  ent_count,
+    input  wire [6:0]  part_count,
+    output logic [7:0] ent_read_addr,
+    input  wire [47:0] ent_read_data,
+    output logic [5:0] part_read_addr,
+    input  wire [23:0] part_read_data
 );
     `include "phase1_scene.svh"
 
@@ -60,7 +70,7 @@ module world_line_renderer #(
     endfunction
 
     function automatic logic [4:0] tile_number(input logic [39:0] word,
-        input logic x_odd, input logic y_odd);
+        input logic x_odd, input logic y_odd, input logic water_frame);
         logic [2:0] terrain;
         logic [4:0] building;
         logic [1:0] decor;
@@ -69,11 +79,11 @@ module world_line_renderer #(
             1: return 13; // ROAD
             4: return word[36:33] >= 10 ? 16 : word[36:33] >= 5 ? 15 : 14; // FARM
             7, 8: return 17; // DOCK, BRIDGE
-            11: return 18 + (x_odd ^ y_odd); // MOAT
+            11: return 18 + (x_odd ^ y_odd ^ water_frame); // MOAT (animated)
             default: begin
                 case (terrain)
-                    0: return {4'b0, x_odd ^ y_odd};
-                    1: return 2 + x_odd;
+                    0: return {4'b0, x_odd ^ y_odd ^ water_frame}; // Deep water shimmer
+                    1: return 2 + (x_odd ^ water_frame); // Shallow water shimmer
                     2: return 4 + decor[0];
                     4: return 10 + decor[0];
                     5: return 12;
@@ -208,19 +218,28 @@ module world_line_renderer #(
         if (t>=2 && flags[10] && y>=6) color=y==7 ? 9 : t==2 ? 6 : 8;
         if (t==1 && ((y==0 && flags[8]) || (x==7 && flags[9]) ||
                      (y==7 && flags[10]) || (x==0 && flags[11]))) color=4;
+        // Road & moat subtle join edge highlight for cleaner connected streets/canals
+        if (word[19:15]==1 && ((x==3 || x==4) || (y==3 || y==4))) color=7;
+        if (word[19:15]==11 && (x==0 || x==7 || y==0 || y==7)) color=2;
         if (territory_view) color=territory_pixel(color,word,flags,x,y,1);
         return color;
     endfunction
 
-    function automatic logic [6:0] sprite_id(input logic [39:0] word);
+    function automatic logic [6:0] sprite_id(input logic [39:0] word,
+        input logic fire_frame, input logic tree_pulse);
         logic [4:0] building;
         logic [2:0] resource;
         logic [1:0] species, stage;
         building=word[19:15]; resource=word[8:6]; species=word[14:13]; stage=word[34:33];
         case (building)
-            2: return 26; 3: return 28; 5: return 24; 6: return 30; 7: return 25;
-            9: return 29; 10: return 33; 12: return 34; 13: return 36;
-            14: return 55; 15: return 56; 16: return 57; 17: return 59;
+            2: return fire_frame ? 27 : 26; // totem0/1
+            3: return 28; 5: return 24; 6: return 30; 7: return 25;
+            9: return 29; 10: return 33;
+            12: return tree_pulse ? 35 : 34; // arena0/1
+            13: return fire_frame ? 37 : 36; // theater0/1
+            14: return 55; 15: return 56;
+            16: return tree_pulse ? 58 : 57; // colosseum0/1
+            17: return 59;
             0: begin
                 case (resource)
                     1: if (word[12:9]!=0) begin
@@ -235,7 +254,13 @@ module world_line_renderer #(
                     3: if (word[12:9]!=0 && word[2:0]!=5) return 23;
                     4: return 18;
                     5: begin
-                        case (word[36:33]) 0:return 60; 1:return 61; 2:return 52; 3:return 62; default:return 64; endcase
+                        case (word[36:33])
+                            0: return 60;
+                            1: return 61;
+                            2: return tree_pulse ? 53 : 52;
+                            3: return tree_pulse ? 63 : 62;
+                            default: return tree_pulse ? 65 : 64;
+                        endcase
                     end
                     default: ;
                 endcase
@@ -246,14 +271,23 @@ module world_line_renderer #(
     endfunction
 
     typedef enum logic [3:0] {IDLE, BG_ISSUE, BG_DRAIN, OAM_READ, OAM_LOAD,
-        SPRITE_ISSUE, SPRITE_DRAIN, DYN_READ, DYN_DECODE, DYN_GEOMETRY, DYN_ADVANCE} state_t;
+        SPRITE_ISSUE, SPRITE_DRAIN, DYN_READ, DYN_DECODE, DYN_GEOMETRY, DYN_ADVANCE,
+        ENT_READ, ENT_DECODE, ENT_GEOMETRY, PART_SCAN} state_t;
     state_t state;
     logic [8:0] line;
     logic [1:0] mode;
     logic [9:0] issue_x;
+    logic [7:0] cur_cam_x;
+    logic [6:0] cur_cam_y;
+    logic [15:0] cur_anim_tick;
+    logic [8:0] cur_ent_count;
+    logic [6:0] cur_part_count;
+    wire water_frame = cur_anim_tick[4];
+    wire fire_frame  = cur_anim_tick[3];
+    wire tree_pulse  = cur_anim_tick[4];
     wire bg_issue = state==BG_ISSUE;
-    wire [7:0] map_x = mode[0] ? SCENE_CAMERA_X + issue_x[9:3] : issue_x[9:2];
-    wire [6:0] map_y = mode[0] ? SCENE_CAMERA_Y + line[8:3] : line[8:2];
+    wire [7:0] map_x = mode[0] ? cur_cam_x + issue_x[9:3] : issue_x[9:2];
+    wire [6:0] map_y = mode[0] ? cur_cam_y + line[8:3] : line[8:2];
     wire [13:0] map_addr = map_y * 14'd160 + map_x;
 
     logic valid1, valid2;
@@ -262,7 +296,7 @@ module world_line_renderer #(
     logic tx_odd1, ty_odd1, tx_odd2;
     logic [39:0] word1, word2;
     logic [15:0] flags1, flags2;
-    wire [4:0] tile_id = tile_number(word1,tx_odd1,ty_odd1);
+    wire [4:0] tile_id = tile_number(word1,tx_odd1,ty_odd1,water_frame);
     wire [10:0] tile_addr = {tile_id,py1,px1};
     logic [7:0] tile_q;
     logic [4:0] macro_q;
@@ -274,37 +308,48 @@ module world_line_renderer #(
     logic [13:0] sprite_addr;
     logic [5:0] sprite_left;
     logic [2:0] sprite_owner, sprite_out_owner;
-    logic mirrored, sprite_valid;
+    logic mirrored, sprite_valid, sprite_flash, sprite_out_flash, sprite_is_ent;
     logic [7:0] sprite_q;
+    logic part_valid;
+    logic [9:0] part_out_x;
+    logic [4:0] part_out_color;
     wire sprite_issue=state==SPRITE_ISSUE;
-    wire [4:0] sprite_color = sprite_q<32 ? sprite_q[4:0] :
+    wire [4:0] sprite_color = sprite_out_flash ? 5'd31 :
+        sprite_q<32 ? sprite_q[4:0] :
         sprite_q==240 ? tribe_color(sprite_out_owner,0) :
         sprite_q==241 ? tribe_color(sprite_out_owner,1) :
         sprite_q==242 ? tribe_color(sprite_out_owner,2) : 17;
 
-    assign write_valid=valid2 || (sprite_valid && sprite_q!=255);
-    assign write_x=sprite_valid ? sprite_out_x : x2;
-    assign write_color=sprite_valid ? sprite_color : mode[0] ?
+    assign write_valid=valid2 || (sprite_valid && sprite_q!=255) || part_valid;
+    assign write_x=part_valid ? part_out_x : sprite_valid ? sprite_out_x : x2;
+    assign write_color=part_valid ? part_out_color : sprite_valid ? sprite_color : mode[0] ?
         local_pixel(tile_q,word2,flags2,px2,py2,tx_odd2,mode[1]) : macro_q;
 
-    localparam integer SCAN_X_FIRST=SCENE_CAMERA_X-2;
-    localparam integer SCAN_X_LAST=SCENE_CAMERA_X+81;
+    wire signed [9:0] scan_x_first_s = cur_cam_x > 2 ? $signed({2'b0,cur_cam_x}) - 10'sd2 : 10'sd0;
+    wire [7:0] scan_x_first = scan_x_first_s[7:0];
+    wire [7:0] scan_x_last  = (cur_cam_x + 8'd81 < 8'd160) ? (cur_cam_x + 8'd81) : 8'd159;
     logic [7:0] candidate_x;
     logic [6:0] candidate_y, candidate_y_last;
     logic [11:0] line_cycles;
     wire dyn_read=DYNAMIC_WORLD && state==DYN_READ;
     wire [13:0] candidate_addr=candidate_y*14'd160+candidate_x;
-    wire [6:0] candidate_sprite=sprite_id(word1);
+    wire [6:0] tile_spr_id=sprite_id(word1, fire_frame, tree_pulse);
+    wire [6:0] candidate_sprite = (word1[32:30]!=0 && tile_spr_id>=66) ? (fire_frame ? 7'd39 : 7'd38) : tile_spr_id;
     logic [37:0] candidate_descriptor;
     logic [2:0] candidate_owner;
     logic candidate_mirror;
+    logic candidate_flash;
+    logic candidate_is_ent;
+    logic signed [11:0] ent_origin_x_r, ent_origin_y_r;
     wire [13:0] candidate_offset=candidate_descriptor[13:0];
     wire [5:0] candidate_width=candidate_descriptor[19:14];
     wire [5:0] candidate_height=candidate_descriptor[25:20];
     wire [5:0] candidate_anchor_x=candidate_descriptor[31:26];
     wire [5:0] candidate_anchor_y=candidate_descriptor[37:32];
-    wire signed [11:0] origin_x=($signed({1'b0,candidate_x})-SCENE_CAMERA_X)*8+4-candidate_anchor_x;
-    wire signed [11:0] origin_y=($signed({1'b0,candidate_y})-SCENE_CAMERA_Y)*8+7-candidate_anchor_y;
+    wire signed [11:0] base_origin_x = candidate_is_ent ? ent_origin_x_r : ($signed({1'b0,candidate_x})-$signed({1'b0,cur_cam_x}))*8+4;
+    wire signed [11:0] base_origin_y = candidate_is_ent ? ent_origin_y_r : ($signed({1'b0,candidate_y})-$signed({1'b0,cur_cam_y}))*8+7;
+    wire signed [11:0] origin_x=base_origin_x-candidate_anchor_x;
+    wire signed [11:0] origin_y=base_origin_y-candidate_anchor_y;
     wire signed [11:0] sprite_row=$signed({1'b0,line})-origin_y;
     wire signed [11:0] end_x=origin_x+$signed({1'b0,candidate_width});
     wire [9:0] first_x=origin_x<0 ? 0 : origin_x[9:0];
@@ -315,6 +360,11 @@ module world_line_renderer #(
     wire candidate_visible=origin_x<640 && end_x>0 &&
         sprite_row>=0 && sprite_row<$signed({1'b0,candidate_height});
     assign map_check_data={flags1,word1};
+    logic [8:0] ent_idx;
+    logic [6:0] part_idx;
+    wire [9:0] part_px_w = part_read_data[9:0];
+    wire [8:0] part_py_w = part_read_data[18:10];
+    wire [4:0] part_col_w = part_read_data[23:19];
 
     // A single read port is shared by background fetches, dynamic sprite scans,
     // and the world-state verifier during vertical blank. Writes only commit
@@ -346,23 +396,34 @@ module world_line_renderer #(
         if (!DYNAMIC_WORLD && state==OAM_READ) oam_q<=oam_rows[oam_addr];
         if (sprite_issue) begin
             sprite_q<=sprite_rom[sprite_addr]; sprite_out_x<=sprite_x; sprite_out_owner<=sprite_owner;
+            sprite_out_flash<=sprite_flash;
         end
     end
 
     always_ff @(posedge clk) begin
         if (reset) begin
-            state<=IDLE; busy<=0; done<=0; valid1<=0; valid2<=0; sprite_valid<=0;
+            state<=IDLE; busy<=0; done<=0; valid1<=0; valid2<=0; sprite_valid<=0; part_valid<=0;
             issue_x<=0; line<=0; mode<=0;
+            cur_cam_x<=SCENE_CAMERA_X; cur_cam_y<=SCENE_CAMERA_Y; cur_anim_tick<=0;
+            cur_ent_count<=0; cur_part_count<=0;
             oam_addr<=0; descriptors_left<=0;
             sprite_addr<=0; sprite_x<=0; sprite_left<=0; sprite_owner<=0; mirrored<=0;
+            sprite_flash<=0; sprite_out_flash<=0; sprite_is_ent<=0;
             candidate_x<=0; candidate_y<=0; candidate_y_last<=0; line_cycles<=0; sprite_budget_cut<=0;
+            candidate_flash<=0; candidate_is_ent<=0; ent_origin_x_r<=0; ent_origin_y_r<=0;
+            ent_idx<=0; ent_read_addr<=0; part_idx<=0; part_read_addr<=0;
+            part_out_x<=0; part_out_color<=0;
         end else begin
-            valid1<=bg_issue; valid2<=valid1; sprite_valid<=sprite_issue;
+            valid1<=bg_issue; valid2<=valid1; sprite_valid<=sprite_issue; part_valid<=0;
             done<=0;
             if (busy) line_cycles<=line_cycles+1'b1;
             case (state)
                 IDLE: if (start) begin
-                    busy<=1; line<=row; mode<=view_mode; issue_x<=0; line_cycles<=0; state<=BG_ISSUE;
+                    busy<=1; line<=row; mode<=view_mode; issue_x<=0; line_cycles<=0;
+                    cur_cam_x<=cam_x; cur_cam_y<=cam_y; cur_anim_tick<=anim_tick;
+                    cur_ent_count<=ent_count; cur_part_count<=part_count;
+                    candidate_is_ent<=0; candidate_flash<=0;
+                    state<=BG_ISSUE;
                 end
                 BG_ISSUE: begin
                     if (issue_x==639) state<=BG_DRAIN;
@@ -370,10 +431,11 @@ module world_line_renderer #(
                 end
                 BG_DRAIN: if (valid2 && x2==639) begin
                     if (DYNAMIC_WORLD && mode[0]) begin
-                        candidate_x<=SCAN_X_FIRST;
-                        candidate_y<=SCENE_CAMERA_Y+line[8:3];
-                        candidate_y_last<=SCENE_CAMERA_Y+line[8:3]+4<90 ?
-                            SCENE_CAMERA_Y+line[8:3]+4 : 89;
+                        candidate_x<=scan_x_first;
+                        candidate_y<=cur_cam_y+line[8:3];
+                        candidate_y_last<=cur_cam_y+line[8:3]+4<90 ?
+                            cur_cam_y+line[8:3]+4 : 89;
+                        candidate_is_ent<=0;
                         state<=DYN_READ;
                     end else if (!DYNAMIC_WORLD && mode[0] && line_oam_q[31:16]!=0) begin
                         oam_addr<=line_oam_q[15:0]; descriptors_left<=line_oam_q[31:16]; state<=OAM_READ;
@@ -382,7 +444,7 @@ module world_line_renderer #(
                 OAM_READ: if (!DYNAMIC_WORLD) state<=OAM_LOAD;
                 OAM_LOAD: if (!DYNAMIC_WORLD) begin
                     sprite_x<=oam_q[9:0]; sprite_addr<=oam_q[23:10]; sprite_left<=oam_q[29:24];
-                    sprite_owner<=oam_q[32:30]; mirrored<=oam_q[33]; state<=SPRITE_ISSUE;
+                    sprite_owner<=oam_q[32:30]; mirrored<=oam_q[33]; sprite_flash<=0; sprite_is_ent<=0; state<=SPRITE_ISSUE;
                 end
                 SPRITE_ISSUE: begin
                     sprite_x<=sprite_x+1'b1;
@@ -391,20 +453,37 @@ module world_line_renderer #(
                     if (sprite_left==1) state<=SPRITE_DRAIN;
                 end
                 SPRITE_DRAIN: if (sprite_valid) begin
-                    if (DYNAMIC_WORLD) state<=DYN_ADVANCE;
+                    if (DYNAMIC_WORLD) begin
+                        if (sprite_is_ent) begin
+                            if (ent_idx+1'b1>=cur_ent_count) begin
+                                if (cur_part_count!=0) begin part_idx<=0; part_read_addr<=0; state<=PART_SCAN; end
+                                else begin busy<=0; done<=1; state<=IDLE; end
+                            end else begin
+                                ent_idx<=ent_idx+1'b1;
+                                ent_read_addr<=ent_idx[7:0]+8'd1;
+                                state<=ENT_READ;
+                            end
+                        end else state<=DYN_ADVANCE;
+                    end
                     else if (descriptors_left==1) begin busy<=0; done<=1; state<=IDLE; end
                     else begin oam_addr<=oam_addr+1'b1; descriptors_left<=descriptors_left-1'b1; state<=OAM_READ; end
                 end
                 DYN_READ: begin
-                    // Never sacrifice the scanout deadline for overfull OAM.
-                    if (line_cycles>=3200) begin sprite_budget_cut<=1; busy<=0; done<=1; state<=IDLE; end
-                    else state<=DYN_DECODE;
+                    // Reserve >=300 clocks for dynamic entities & particles within the 3300-clock line pair.
+                    if (line_cycles>=3000) begin
+                        sprite_budget_cut<=1;
+                        if (cur_ent_count!=0) begin ent_idx<=0; ent_read_addr<=0; state<=ENT_READ; end
+                        else if (cur_part_count!=0) begin part_idx<=0; part_read_addr<=0; state<=PART_SCAN; end
+                        else begin busy<=0; done<=1; state<=IDLE; end
+                    end else state<=DYN_DECODE;
                 end
                 DYN_DECODE: begin
                     if (candidate_sprite<66) begin
                         candidate_descriptor<=sprite_descriptors[candidate_sprite];
                         candidate_owner<=word1[22:20];
                         candidate_mirror<=word1[8:6]==1 && word1[19:15]==0 && word1[38];
+                        candidate_flash<=0;
+                        candidate_is_ent<=0;
                         state<=DYN_GEOMETRY;
                     end else state<=DYN_ADVANCE;
                 end
@@ -412,14 +491,68 @@ module world_line_renderer #(
                     if (candidate_visible && last_x>first_x) begin
                         sprite_x<=first_x; sprite_addr<=first_source_addr;
                         sprite_left<=last_x-first_x;
-                        sprite_owner<=candidate_owner; mirrored<=candidate_mirror; state<=SPRITE_ISSUE;
+                        sprite_owner<=candidate_owner; mirrored<=candidate_mirror;
+                        sprite_flash<=candidate_flash; sprite_is_ent<=candidate_is_ent;
+                        state<=SPRITE_ISSUE;
+                    end else if (candidate_is_ent) begin
+                        if (ent_idx+1'b1>=cur_ent_count) begin
+                            if (cur_part_count!=0) begin part_idx<=0; part_read_addr<=0; state<=PART_SCAN; end
+                            else begin busy<=0; done<=1; state<=IDLE; end
+                        end else begin
+                            ent_idx<=ent_idx+1'b1;
+                            ent_read_addr<=ent_idx[7:0]+8'd1;
+                            state<=ENT_READ;
+                        end
                     end else state<=DYN_ADVANCE;
                 end
                 DYN_ADVANCE: begin
-                    if (candidate_x==SCAN_X_LAST) begin
-                        if (candidate_y==candidate_y_last) begin busy<=0; done<=1; state<=IDLE; end
-                        else begin candidate_x<=SCAN_X_FIRST; candidate_y<=candidate_y+1'b1; state<=DYN_READ; end
+                    if (candidate_x==scan_x_last) begin
+                        if (candidate_y==candidate_y_last) begin
+                            if (cur_ent_count!=0) begin ent_idx<=0; ent_read_addr<=0; state<=ENT_READ; end
+                            else if (cur_part_count!=0) begin part_idx<=0; part_read_addr<=0; state<=PART_SCAN; end
+                            else begin busy<=0; done<=1; state<=IDLE; end
+                        end else begin candidate_x<=scan_x_first; candidate_y<=candidate_y+1'b1; state<=DYN_READ; end
                     end else begin candidate_x<=candidate_x+1'b1; state<=DYN_READ; end
+                end
+                ENT_READ: begin
+                    if (line_cycles>=3180) begin
+                        if (cur_part_count!=0) begin part_idx<=0; part_read_addr<=0; state<=PART_SCAN; end
+                        else begin busy<=0; done<=1; state<=IDLE; end
+                    end else state<=ENT_DECODE;
+                end
+                ENT_DECODE: begin
+                    if (ent_read_data[25:19] < 66) begin
+                        candidate_descriptor<=sprite_descriptors[ent_read_data[25:19]];
+                        ent_origin_x_r<=$signed({2'b0,ent_read_data[9:0]}) - 12'sd16;
+                        ent_origin_y_r<=$signed({3'b0,ent_read_data[18:10]}) - 12'sd16;
+                        candidate_owner<=ent_read_data[28:26];
+                        candidate_mirror<=ent_read_data[29];
+                        candidate_flash<=ent_read_data[30];
+                        candidate_is_ent<=1;
+                        state<=DYN_GEOMETRY;
+                    end else if (ent_idx+1'b1>=cur_ent_count) begin
+                        if (cur_part_count!=0) begin part_idx<=0; part_read_addr<=0; state<=PART_SCAN; end
+                        else begin busy<=0; done<=1; state<=IDLE; end
+                    end else begin
+                        ent_idx<=ent_idx+1'b1;
+                        ent_read_addr<=ent_idx[7:0]+8'd1;
+                        state<=ENT_READ;
+                    end
+                end
+                PART_SCAN: begin
+                    if (line_cycles>=3250) begin busy<=0; done<=1; state<=IDLE; end
+                    else begin
+                        if (part_py_w==line && part_px_w<640) begin
+                            part_valid<=1;
+                            part_out_x<=part_px_w;
+                            part_out_color<=part_col_w;
+                        end
+                        if (part_idx+1'b1>=cur_part_count) begin busy<=0; done<=1; state<=IDLE; end
+                        else begin
+                            part_idx<=part_idx+1'b1;
+                            part_read_addr<=part_idx[5:0]+6'd1;
+                        end
+                    end
                 end
                 default: begin busy<=0; state<=IDLE; end
             endcase

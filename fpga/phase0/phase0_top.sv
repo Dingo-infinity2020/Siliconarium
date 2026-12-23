@@ -19,7 +19,13 @@ module phase0_top #(
     inout  wire       hdmi_scl,
     inout  wire       hdmi_sda,
     input  wire       uart_rxd,
-    output wire       uart_txd
+    output wire       uart_txd,
+    input  wire       ext_tx_req,
+    input  wire [7:0] ext_tx_data,
+    output wire       ext_tx_ack,
+    output wire [14:0] map_status,
+    output wire [31:0] map_tick,
+    output wire [31:0] map_hash
 );
     (* ASYNC_REG = "TRUE" *) logic [3:0] reset_sync = 4'hf;
     always_ff @(posedge sys_clk_50m or negedge sys_rst_n) begin
@@ -38,8 +44,10 @@ module phase0_top #(
     wire [1:0] view_mode_pixel;
     wire underrun_pixel;
     wire world_uart_tx;
+    wire repro_locked_pixel;
     wire [23:0] world_display_bcd;
     wire world_display_toggle;
+    (* ASYNC_REG = "TRUE" *) logic [1:0] repro_lock_sync = 2'b00;
     (* ASYNC_REG = "TRUE" *) logic [2:0] view_status_sync1, view_status_sync2;
     (* ASYNC_REG = "TRUE" *) logic [1:0] display_toggle_sync=0;
     logic display_toggle_previous;
@@ -64,6 +72,7 @@ module phase0_top #(
             key_sync2 <= key_sync1;
             view_status_sync1 <= {underrun_pixel,view_mode_pixel};
             view_status_sync2 <= view_status_sync1;
+            repro_lock_sync <= {repro_lock_sync[0], repro_locked_pixel};
             if (DYNAMIC_WORLD) begin
                 display_toggle_sync<={display_toggle_sync[0],world_display_toggle};
                 display_toggle_previous<=display_toggle_sync[1];
@@ -90,8 +99,8 @@ module phase0_top #(
         end
     end
 
-    // Active-low LEDs. LED1 blinks while KEY1 is released; all buttons light their LEDs.
-    assign led = reset ? 4'hf : {key_stable[3] & !view_status_sync2[2], key_stable[2:1], key_stable[0] & !heartbeat};
+    // Active-low LEDs. LED1 blinks while KEY1 is released; LED3 latches reproLock; LED4 lights on KEY4/underrun.
+    assign led = reset ? 4'hf : {key_stable[3] & !view_status_sync2[2], key_stable[2] & !repro_lock_sync[1], key_stable[1], key_stable[0] & !heartbeat};
 
     logic [15:0] scan_count;
     logic [2:0] digit;
@@ -147,7 +156,9 @@ module phase0_top #(
     end
 
     hdmi_720p #(.STATIC_WORLD(STATIC_WORLD),.DYNAMIC_WORLD(DYNAMIC_WORLD),.AUTONOMOUS_WORLD(AUTONOMOUS_WORLD)) video (
-        .sys_clk(sys_clk_50m), .reset(reset), .view_key_n(key_stable[3]), .uart_rx(uart_rxd), .ready(hdmi_out_en),
+        .sys_clk(sys_clk_50m), .reset(reset), .view_key_n(key_stable[3]), .key_buttons_n(key_stable[2:0]), .uart_rx(uart_rxd),
+        .ext_tx_req(ext_tx_req), .ext_tx_data(ext_tx_data), .ext_tx_ack(ext_tx_ack),
+        .map_status(map_status), .map_tick(map_tick), .map_hash(map_hash), .repro_locked_out(repro_locked_pixel), .ready(hdmi_out_en),
         .clk_p(hdmi_clk_p), .clk_n(hdmi_clk_n), .d_p(hdmi_d_p), .d_n(hdmi_d_n),
         .active_view(view_mode_pixel), .underrun(underrun_pixel),.world_uart_tx(world_uart_tx),
         .world_display_bcd(world_display_bcd),.world_display_toggle(world_display_toggle)

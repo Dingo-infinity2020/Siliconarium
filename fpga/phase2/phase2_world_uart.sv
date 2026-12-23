@@ -8,6 +8,12 @@ module phase2_world_uart (
     input  logic        reset,
     input  logic        rx,
     input  logic        vblank_start,
+    input  logic        ext_tx_req,
+    input  logic [7:0]  ext_tx_data,
+    output logic        ext_tx_ack,
+    output wire         ext_packet_pending,
+    output wire         ext_updater_busy,
+    output wire         ext_vis_pending,
     output wire         map_write_valid,
     output wire [13:0]  map_write_addr,
     output wire [55:0]  map_write_data,
@@ -19,15 +25,47 @@ module phase2_world_uart (
     output logic [23:0] committed_bcd,
     output logic        display_toggle,
     output logic        transport_error,
-    output wire         lfsr_verified
+    output wire         lfsr_verified,
+    // Visual frame outputs (atomically swapped on vblank_start)
+    output logic [7:0]  active_cam_x,
+    output logic [6:0]  active_cam_y,
+    output logic [7:0]  active_vis_flags,
+    output logic [5:0]  active_lightning_zone,
+    output logic [15:0] active_tick_lo16,
+    output logic [8:0]  active_ent_count,
+    output logic [6:0]  active_part_count,
+    input  wire [7:0]   ent_read_addr,
+    output logic [47:0] ent_read_data,
+    input  wire [5:0]   part_read_addr,
+    output wire [23:0]  part_read_data
 );
     `include "phase1_scene.svh"
     localparam integer MAX_RECORDS=1024;
     (* ram_style="block" *) logic [69:0] staging [0:MAX_RECORDS-1];
     logic [69:0] staged_q;
-    wire [7:0] rx_byte;
-    wire rx_valid, rx_error;
-    uart_rx_7425 receiver (.clk(clk),.reset(reset),.rx(rx),.data(rx_byte),.valid(rx_valid),.framing_error(rx_error));
+    wire [7:0] uart_rx_byte;
+    wire uart_rx_valid, rx_error;
+    uart_rx_7425 receiver (.clk(clk),.reset(reset),.rx(rx),.data(uart_rx_byte),.valid(uart_rx_valid),.framing_error(rx_error));
+    (* ASYNC_REG = "TRUE" *) logic ext_req_sync1 = 1'b0, ext_req_sync2 = 1'b0;
+    logic ext_rx_valid;
+    always_ff @(posedge clk) begin
+        if (reset) begin
+            ext_req_sync1 <= 1'b0;
+            ext_req_sync2 <= 1'b0;
+            ext_tx_ack <= 1'b0;
+            ext_rx_valid <= 1'b0;
+        end else begin
+            ext_req_sync1 <= ext_tx_req;
+            ext_req_sync2 <= ext_req_sync1;
+            ext_rx_valid <= 1'b0;
+            if (ext_req_sync2 != ext_tx_ack) begin
+                ext_tx_ack <= ext_req_sync2;
+                ext_rx_valid <= 1'b1;
+            end
+        end
+    end
+    wire rx_valid = ext_rx_valid || uart_rx_valid;
+    wire [7:0] rx_byte = ext_rx_valid ? ext_tx_data : uart_rx_byte;
 
     function automatic logic [15:0] crc_byte(input logic [15:0] previous,input logic [7:0] data);
         logic [15:0] next_crc;
@@ -37,7 +75,36 @@ module phase2_world_uart (
         return next_crc;
     endfunction
 
-    typedef enum logic [2:0] {MAGIC_A5,MAGIC_5A,HEADER,RECORD,CRC_LOW,CRC_HIGH} packet_state_t;
+    // Double-buffered visual entity OAM (2x 256x48b = 2 RAMB18 / 1 BRAM36)
+    // and distributed-RAM particle ring (2x 64x24b = 0 BRAM36).
+    (* ram_style="block" *) logic [47:0] ent_bank0 [0:255];
+    (* ram_style="block" *) logic [47:0] ent_bank1 [0:255];
+    (* ram_style="distributed" *) logic [23:0] part_bank0 [0:63];
+    (* ram_style="distributed" *) logic [23:0] part_bank1 [0:63];
+    logic vis_active_bank;
+    logic vis_pending;
+    logic [7:0] pend_cam_x;
+    logic [6:0] pend_cam_y;
+    logic [7:0] pend_vis_flags;
+    logic [5:0] pend_lightning_zone;
+    logic [15:0] pend_tick_lo16;
+    logic [8:0] pend_ent_count, vis_exp_ent, vis_rec_ent;
+    logic [6:0] pend_part_count, vis_exp_part, vis_rec_part;
+    logic [63:0] vis_header;
+    logic [47:0] vis_word;
+    logic [2:0] vis_byte;
+    wire vis_wr_bank = !vis_active_bank;
+
+    always_ff @(posedge clk) begin
+        if (vis_active_bank) ent_read_data <= ent_bank1[ent_read_addr];
+        else ent_read_data <= ent_bank0[ent_read_addr];
+    end
+    assign part_read_data = vis_active_bank ? part_bank1[part_read_addr] : part_bank0[part_read_addr];
+
+    typedef enum logic [3:0] {
+        MAGIC_A5, MAGIC_5A, HEADER, RECORD, CRC_LOW, CRC_HIGH,
+        VIS_HEADER, VIS_ENT, VIS_PART, VIS_CRC_LOW, VIS_CRC_HIGH
+    } packet_state_t;
     packet_state_t packet_state;
     logic [3:0] byte_number;
     logic [111:0] packet_header;
@@ -57,16 +124,41 @@ module phase2_world_uart (
             packet_state<=MAGIC_A5; byte_number<=0; packet_header<=0; record_bytes<=0;
             crc<=16'hffff; received_count<=0; expected_count<=0; crc_low<=0;
             pending_tick<=0; pending_hash<=0; pending_bcd<=0; packet_pending<=0; packet_fault<=0;
+            vis_active_bank<=0; vis_pending<=0;
+            pend_cam_x<=SCENE_CAMERA_X; pend_cam_y<=SCENE_CAMERA_Y;
+            pend_vis_flags<=0; pend_lightning_zone<=0; pend_tick_lo16<=0;
+            pend_ent_count<=0; pend_part_count<=0;
+            vis_exp_ent<=0; vis_rec_ent<=0; vis_exp_part<=0; vis_rec_part<=0;
+            vis_header<=0; vis_word<=0; vis_byte<=0;
+            active_cam_x<=SCENE_CAMERA_X; active_cam_y<=SCENE_CAMERA_Y;
+            active_vis_flags<=0; active_lightning_zone<=0; active_tick_lo16<=0;
+            active_ent_count<=0; active_part_count<=0;
         end else begin
             packet_fault<=0;
             if (packet_taken) packet_pending<=0;
+            if (vblank_start && vis_pending) begin
+                vis_active_bank<=!vis_active_bank;
+                vis_pending<=0;
+                active_cam_x<=pend_cam_x;
+                active_cam_y<=pend_cam_y;
+                active_vis_flags<=pend_vis_flags;
+                active_lightning_zone<=pend_lightning_zone;
+                active_tick_lo16<=pend_tick_lo16;
+                active_ent_count<=pend_ent_count;
+                active_part_count<=pend_part_count;
+            end
             if (rx_error) begin packet_state<=MAGIC_A5; packet_fault<=1; end
             else if (rx_valid && !packet_pending && !updater_busy) begin
                 case (packet_state)
                     MAGIC_A5: if (rx_byte==8'ha5) packet_state<=MAGIC_5A;
-                    MAGIC_5A: if (rx_byte==8'h5a) begin
-                        packet_state<=HEADER; byte_number<=0; crc<=16'hffff; received_count<=0;
-                    end else if (rx_byte!=8'ha5) packet_state<=MAGIC_A5;
+                    MAGIC_5A: begin
+                        if (rx_byte==8'h5a) begin
+                            packet_state<=HEADER; byte_number<=0; crc<=16'hffff; received_count<=0;
+                        end else if (rx_byte==8'h5b) begin
+                            packet_state<=VIS_HEADER; byte_number<=0; crc<=16'hffff;
+                            vis_rec_ent<=0; vis_rec_part<=0; vis_byte<=0;
+                        end else if (rx_byte!=8'ha5) packet_state<=MAGIC_A5;
+                    end
                     HEADER: begin
                         packet_header[byte_number*8+:8]<=rx_byte;
                         crc<=crc_byte(crc,rx_byte);
@@ -98,6 +190,61 @@ module phase2_world_uart (
                         else packet_fault<=1;
                         packet_state<=MAGIC_A5;
                     end
+                    VIS_HEADER: begin
+                        vis_header[byte_number*8+:8]<=rx_byte;
+                        crc<=crc_byte(crc,rx_byte);
+                        if (byte_number==7) begin
+                            pend_cam_x<=vis_header[7:0] <= 80 ? vis_header[7:0] : 8'd80;
+                            pend_cam_y<=vis_header[14:8] <= 45 ? vis_header[14:8] : 7'd45;
+                            vis_exp_ent<={1'b0, vis_header[23:16]};
+                            vis_exp_part<=vis_header[30:24] <= 64 ? vis_header[30:24] : 7'd64;
+                            pend_vis_flags<=vis_header[39:32];
+                            pend_lightning_zone<=vis_header[45:40];
+                            pend_tick_lo16<={rx_byte, vis_header[55:48]};
+                            vis_byte<=0; byte_number<=0;
+                            if (vis_header[23:16]!=0) packet_state<=VIS_ENT;
+                            else if (vis_header[30:24]!=0 && vis_header[30:24]<=64) packet_state<=VIS_PART;
+                            else packet_state<=VIS_CRC_LOW;
+                        end else byte_number<=byte_number+1'b1;
+                    end
+                    VIS_ENT: begin
+                        vis_word[vis_byte*8+:8]<=rx_byte;
+                        crc<=crc_byte(crc,rx_byte);
+                        if (vis_byte==5) begin
+                            vis_byte<=0;
+                            if (!vis_pending) begin
+                                if (vis_wr_bank) ent_bank1[vis_rec_ent[7:0]]<={rx_byte, vis_word[39:0]};
+                                else ent_bank0[vis_rec_ent[7:0]]<={rx_byte, vis_word[39:0]};
+                            end
+                            vis_rec_ent<=vis_rec_ent+1'b1;
+                            if (vis_rec_ent+1'b1==vis_exp_ent) begin
+                                if (vis_exp_part!=0) packet_state<=VIS_PART;
+                                else packet_state<=VIS_CRC_LOW;
+                            end
+                        end else vis_byte<=vis_byte+1'b1;
+                    end
+                    VIS_PART: begin
+                        vis_word[vis_byte*8+:8]<=rx_byte;
+                        crc<=crc_byte(crc,rx_byte);
+                        if (vis_byte==2) begin
+                            vis_byte<=0;
+                            if (!vis_pending) begin
+                                if (vis_wr_bank) part_bank1[vis_rec_part[5:0]]<={rx_byte, vis_word[15:0]};
+                                else part_bank0[vis_rec_part[5:0]]<={rx_byte, vis_word[15:0]};
+                            end
+                            vis_rec_part<=vis_rec_part+1'b1;
+                            if (vis_rec_part+1'b1==vis_exp_part) packet_state<=VIS_CRC_LOW;
+                        end else vis_byte<=vis_byte+1'b1;
+                    end
+                    VIS_CRC_LOW: begin crc_low<=rx_byte; packet_state<=VIS_CRC_HIGH; end
+                    VIS_CRC_HIGH: begin
+                        if ({rx_byte,crc_low}==crc && !vis_pending) begin
+                            pend_ent_count<=vis_exp_ent;
+                            pend_part_count<=vis_exp_part;
+                            vis_pending<=1;
+                        end
+                        packet_state<=MAGIC_A5;
+                    end
                     default: packet_state<=MAGIC_A5;
                 endcase
             end
@@ -121,6 +268,9 @@ module phase2_world_uart (
     wire [31:0] hash_low_next=(running_hash^map_check_data[31:0])*32'h01000193;
     wire [31:0] hash_high_next=(running_hash^{8'h00,map_check_data[55:32]})*32'h01000193;
     assign updater_busy=update_state!=WAIT_BLANK || commit_in_progress;
+    assign ext_packet_pending=packet_pending;
+    assign ext_updater_busy=updater_busy;
+    assign ext_vis_pending=vis_pending;
     assign packet_taken=update_state==WAIT_BLANK && vblank_start && packet_pending;
     assign map_write_valid=!reset && update_state==APPLY_WRITE;
     assign map_write_addr=staged_q[13:0];
@@ -198,7 +348,7 @@ module uart_rx_7425 (
     output logic [7:0] data,
     output logic valid,framing_error
 );
-    localparam integer BIT_TICKS=645; // 74.25 MHz / 115200
+    localparam integer BIT_TICKS=321; // 74.25 MHz / 231481 baud (axi_uartlite @ 230400, 100MHz/16/27, 0.075% err)
     (* ASYNC_REG="TRUE" *) logic [1:0] rx_sync=2'b11;
     typedef enum logic [1:0] {RX_IDLE,RX_START,RX_DATA,RX_STOP} rx_state_t;
     rx_state_t state;

@@ -7,7 +7,15 @@ module hdmi_720p #(
     input  logic       sys_clk,
     input  logic       reset,
     input  logic       view_key_n,
+    input  logic [2:0] key_buttons_n,
     input  logic       uart_rx,
+    input  logic       ext_tx_req,
+    input  logic [7:0] ext_tx_data,
+    output wire        ext_tx_ack,
+    output wire [14:0] map_status,
+    output wire [31:0] map_tick,
+    output wire [31:0] map_hash,
+    output wire        repro_locked_out,
     output wire        ready,
     output wire        clk_p,
     output wire        clk_n,
@@ -69,11 +77,14 @@ module hdmi_720p #(
         always_ff @(posedge pixel_clk)
             world_reset_sync <= {world_reset_sync[0],video_reset};
         world_video_720p #(.DYNAMIC_WORLD(DYNAMIC_WORLD),.AUTONOMOUS_WORLD(AUTONOMOUS_WORLD)) world_image (
-            .clk(pixel_clk), .reset(world_reset_sync[1]), .view_key_n(view_key_n), .uart_rx(uart_rx), .rgb(rgb),
+            .clk(pixel_clk), .reset(world_reset_sync[1]), .view_key_n(view_key_n), .key_buttons_n(key_buttons_n), .uart_rx(uart_rx),
+            .ext_tx_req(ext_tx_req), .ext_tx_data(ext_tx_data), .ext_tx_ack(ext_tx_ack),
+            .map_status(map_status), .map_tick(map_tick), .map_hash(map_hash), .repro_locked_out(repro_locked_out), .rgb(rgb),
             .de(de), .hsync(hsync), .vsync(vsync), .active_view(active_view), .underrun(underrun),
             .world_uart_tx(world_uart_tx),.world_display_bcd(world_display_bcd),.world_display_toggle(world_display_toggle)
         );
     end else begin : bars_render
+        assign ext_tx_ack=0; assign map_status=0; assign map_tick=0; assign map_hash=0; assign repro_locked_out=0;
         video_colorbars_720p bars (
             .clk(pixel_clk), .reset(video_reset), .rgb(rgb),
             .de(de), .hsync(hsync), .vsync(vsync)

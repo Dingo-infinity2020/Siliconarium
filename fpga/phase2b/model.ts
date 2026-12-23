@@ -16,5 +16,6 @@ for (const [name, type] of Object.entries(meta.arrays)) {
 Object.assign(globalThis, {
   world,
   stepWorld: () => world.stepTick(),
+  resetWorld: (seed: number) => world.reset(seed >>> 0),
   checksumWorld: () => world.computeChecksum(),
 });

@@ -6,7 +6,7 @@ file mkdir $build_dir
 puts [exec node [file join $root scripts export-phase1-assets.mjs] $asset_dir]
 create_project -force siliconarium_phase2b [file join $build_dir project] -part xc7a35tfgg484-2
 set phase2b [file join $root fpga phase2b]
-set rtl_files [concat [glob [file join $root fpga phase0 *.sv]] [glob [file join $root fpga phase1 *.sv]] [glob [file join $root fpga phase2 *.sv]] [list [file join $phase2b phase2b_top.sv]]]
+set rtl_files [concat [glob [file join $root fpga phase0 *.sv]] [glob [file join $root fpga phase1 *.sv]] [glob [file join $root fpga phase2 *.sv]] [list [file join $phase2b axi_map_bridge.v] [file join $phase2b phase2b_top.sv]]]
 add_files -norecurse [concat $rtl_files [glob [file join $asset_dir *.mem]]]
 set_property include_dirs [list $asset_dir] [current_fileset]
 
@@ -17,7 +17,7 @@ set cpu [create_bd_cell -type ip -vlnv xilinx.com:ip:microblaze:11.0 cpu]
 set_property -dict [list CONFIG.C_ENDIANNESS {1} CONFIG.C_BASE_VECTORS {0x80000000} \
     CONFIG.C_DEBUG_ENABLED {1} CONFIG.C_USE_BARREL {1} CONFIG.C_USE_DIV {1} \
     CONFIG.C_USE_HW_MUL {2} CONFIG.C_USE_MSR_INSTR {1} CONFIG.C_USE_PCMP_INSTR {1} \
-    CONFIG.C_USE_ICACHE {1} CONFIG.C_CACHE_BYTE_SIZE {16384} \
+    CONFIG.C_USE_ICACHE {1} CONFIG.C_CACHE_BYTE_SIZE {32768} \
     CONFIG.C_ICACHE_BASEADDR {0x80000000} CONFIG.C_ICACHE_HIGHADDR {0x8FFFFFFF} \
     CONFIG.C_USE_DCACHE {1} CONFIG.C_DCACHE_BYTE_SIZE {8192} \
     CONFIG.C_DCACHE_BASEADDR {0x80000000} CONFIG.C_DCACHE_HIGHADDR {0x8FFFFFFF} \
@@ -29,16 +29,14 @@ set rst [create_bd_cell -type ip -vlnv xilinx.com:ip:proc_sys_reset:5.0 reset]
 set axi [create_bd_cell -type ip -vlnv xilinx.com:ip:axi_interconnect:2.1 fabric]
 set_property -dict [list CONFIG.NUM_SI {3} CONFIG.NUM_MI {3}] $axi
 set console [create_bd_cell -type ip -vlnv xilinx.com:ip:axi_uartlite:2.0 console]
-set map [create_bd_cell -type ip -vlnv xilinx.com:ip:axi_uartlite:2.0 map_uart]
-foreach uart [list $console $map] {
-    set_property -dict [list CONFIG.C_BAUDRATE {115200} CONFIG.C_DATA_BITS {8} CONFIG.C_USE_PARITY {0}] $uart
-}
+set map [create_bd_cell -type module -reference axi_map_bridge map_bridge]
+set_property -dict [list CONFIG.C_BAUDRATE {115200} CONFIG.C_DATA_BITS {8} CONFIG.C_USE_PARITY {0}] $console
 connect_bd_intf_net [get_bd_intf_pins cpu/M_AXI_IC] [get_bd_intf_pins fabric/S00_AXI]
 connect_bd_intf_net [get_bd_intf_pins cpu/M_AXI_DC] [get_bd_intf_pins fabric/S01_AXI]
 connect_bd_intf_net [get_bd_intf_pins cpu/M_AXI_DP] [get_bd_intf_pins fabric/S02_AXI]
 connect_bd_intf_net [get_bd_intf_pins fabric/M00_AXI] [get_bd_intf_pins memory/S_AXI]
 connect_bd_intf_net [get_bd_intf_pins fabric/M01_AXI] [get_bd_intf_pins console/S_AXI]
-connect_bd_intf_net [get_bd_intf_pins fabric/M02_AXI] [get_bd_intf_pins map_uart/S_AXI]
+connect_bd_intf_net [get_bd_intf_pins fabric/M02_AXI] [get_bd_intf_pins map_bridge/s_axi]
 
 create_bd_port -dir I -type clk -freq_hz 200000000 sys_clk_i
 create_bd_port -dir I -type rst sys_rst_n
@@ -50,20 +48,28 @@ connect_bd_net [get_bd_ports calibrated] [get_bd_pins memory/init_calib_complete
 connect_bd_net [get_bd_pins memory/ui_clk_sync_rst] [get_bd_pins reset/ext_reset_in]
 connect_bd_net [get_bd_pins debug/Debug_SYS_Rst] [get_bd_pins reset/mb_debug_sys_rst]
 connect_bd_net [get_bd_pins reset/mb_reset] [get_bd_pins cpu/Reset]
-set clock_targets [list cpu/Clk reset/slowest_sync_clk fabric/ACLK fabric/S00_ACLK fabric/S01_ACLK fabric/S02_ACLK fabric/M00_ACLK fabric/M01_ACLK fabric/M02_ACLK console/s_axi_aclk map_uart/s_axi_aclk]
+set clock_targets [list cpu/Clk reset/slowest_sync_clk fabric/ACLK fabric/S00_ACLK fabric/S01_ACLK fabric/S02_ACLK fabric/M00_ACLK fabric/M01_ACLK fabric/M02_ACLK console/s_axi_aclk map_bridge/s_axi_aclk]
 foreach pin $clock_targets {connect_bd_net [get_bd_pins memory/ui_clk] [get_bd_pins $pin]}
-set reset_targets [list fabric/ARESETN fabric/S00_ARESETN fabric/S01_ARESETN fabric/S02_ARESETN fabric/M00_ARESETN fabric/M01_ARESETN fabric/M02_ARESETN console/s_axi_aresetn map_uart/s_axi_aresetn memory/aresetn]
+set reset_targets [list fabric/ARESETN fabric/S00_ARESETN fabric/S01_ARESETN fabric/S02_ARESETN fabric/M00_ARESETN fabric/M01_ARESETN fabric/M02_ARESETN console/s_axi_aresetn map_bridge/s_axi_aresetn memory/aresetn]
 foreach pin $reset_targets {connect_bd_net [get_bd_pins reset/peripheral_aresetn] [get_bd_pins $pin]}
-foreach {port pin direction} {console_rx console/rx I console_tx console/tx O map_rx map_uart/rx I map_tx map_uart/tx O} {
+foreach {port pin direction} {console_rx console/rx I console_tx console/tx O map_tx_req map_bridge/map_tx_req O map_tx_ack map_bridge/map_tx_ack I rst_btn_tog map_bridge/rst_btn_tog I} {
     create_bd_port -dir $direction $port
     connect_bd_net [get_bd_ports $port] [get_bd_pins $pin]
 }
+create_bd_port -dir O -from 7 -to 0 map_tx_data
+connect_bd_net [get_bd_ports map_tx_data] [get_bd_pins map_bridge/map_tx_data]
+create_bd_port -dir I -from 14 -to 0 map_status
+connect_bd_net [get_bd_ports map_status] [get_bd_pins map_bridge/map_status]
+create_bd_port -dir I -from 31 -to 0 map_tick
+connect_bd_net [get_bd_ports map_tick] [get_bd_pins map_bridge/map_tick]
+create_bd_port -dir I -from 31 -to 0 map_hash
+connect_bd_net [get_bd_ports map_hash] [get_bd_pins map_bridge/map_hash]
 make_bd_intf_pins_external [get_bd_intf_pins memory/DDR3]
 set_property name ddr3 [get_bd_intf_ports DDR3_0]
 assign_bd_address -offset 0x80000000 -range 256M -target_address_space [get_bd_addr_spaces cpu/Instruction] [get_bd_addr_segs -of_objects [get_bd_intf_pins memory/S_AXI]] -force
 assign_bd_address -offset 0x80000000 -range 256M -target_address_space [get_bd_addr_spaces cpu/Data] [get_bd_addr_segs -of_objects [get_bd_intf_pins memory/S_AXI]] -force
 assign_bd_address -offset 0x40600000 -range 64K -target_address_space [get_bd_addr_spaces cpu/Data] [get_bd_addr_segs -of_objects [get_bd_intf_pins console/S_AXI]] -force
-assign_bd_address -offset 0x40610000 -range 64K -target_address_space [get_bd_addr_spaces cpu/Data] [get_bd_addr_segs -of_objects [get_bd_intf_pins map_uart/S_AXI]] -force
+assign_bd_address -offset 0x40610000 -range 64K -target_address_space [get_bd_addr_spaces cpu/Data] [get_bd_addr_segs -of_objects [get_bd_intf_pins map_bridge/s_axi]] -force
 validate_bd_design
 save_bd_design
 generate_target all [get_files simulator_system.bd]
