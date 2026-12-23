@@ -75,39 +75,121 @@ for (const [idx, val] of Object.entries(PLY2D_PALETTE_OVERRIDE)) {
   palette565[Number(idx)] = val;
 }
 
-// Enhance water, meadow, sand, cliff & farm tiles with cohesive ply2d micro-texture
+// Expand to SLTA-v2 256-color RGB565 palette while keeping 0..31 core indices,
+// 0xF0..0xF3 tribe dye masks, and 0xFF transparent alpha mask strictly collision-free!
+function unpack565(c) {
+  const r = ((c >> 11) & 31) << 3;
+  const g = ((c >> 5) & 63) << 2;
+  const b = (c & 31) << 3;
+  return [r, g, b];
+}
+function mixRgb565(r0, g0, b0, r1, g1, b1, t) {
+  const r = Math.max(0, Math.min(255, Math.round(r0 + (r1 - r0) * t)));
+  const g = Math.max(0, Math.min(255, Math.round(g0 + (g1 - g0) * t)));
+  const b = Math.max(0, Math.min(255, Math.round(b0 + (b1 - b0) * t)));
+  return rgbTo565(r, g, b);
+}
+
+const palette256 = new Array(256).fill(0);
+for (let i = 0; i < 32; i++) palette256[i] = palette565[i];
+// 32..63: Derived bright highlight variants of core 0..31 (sunlit NW faces)
+for (let i = 0; i < 32; i++) {
+  const [r, g, b] = unpack565(palette565[i]);
+  palette256[32 + i] = mixRgb565(r, g, b, 255, 246, 214, 0.24);
+}
+// 64..95: Derived cool shadow variants of core 0..31 (shaded SE faces & AO)
+for (let i = 0; i < 32; i++) {
+  const [r, g, b] = unpack565(palette565[i]);
+  palette256[64 + i] = mixRgb565(r, g, b, 20, 26, 48, 0.28);
+}
+// 96..127: Smooth meadow, moss, sand & wet-sand micro-ramps
+const rampSpecs = [
+  // [startIdx, count, rgbA, rgbB]
+  [96,  8, [34, 82, 46],   [178, 228, 102]], // Lush grass/canopy ramp
+  [104, 8, [132, 98, 60],  [248, 224, 164]], // Wet-sand -> dry sunlit beach ramp
+  [112, 8, [56, 66, 82],   [198, 210, 224]], // Alpine cliff -> limestone ridge ramp
+  [120, 8, [76, 52, 34],   [182, 136, 84]],  // Rich tilled soil & timber ramp
+  [128, 8, [120, 38, 38],  [244, 140, 104]], // Terracotta roof shading ramp
+  [136, 8, [196, 176, 144],[252, 246, 226]], // Warm plaster ivory ramp
+  [144, 8, [224, 136, 40], [255, 232, 128]], // Emissive window / lantern / torch glow
+  [152, 8, [44, 148, 96],  [196, 246, 164]], // World Tree aura & leaf glow
+  [160, 16,[14, 36, 72],   [176, 240, 248]], // Deep ocean -> turquoise -> foam ramp
+];
+for (const [start, count, a, b] of rampSpecs) {
+  for (let k = 0; k < count; k++) {
+    palette256[start + k] = mixRgb565(a[0], a[1], a[2], b[0], b[1], b[2], count > 1 ? k / (count - 1) : 0);
+  }
+}
+// 176..239: Deepened ambient dusk/night fill tones (reserved for future LUT layers)
+for (let i = 0; i < 32; i++) {
+  const [r, g, b] = unpack565(palette565[i]);
+  palette256[176 + i] = mixRgb565(r, g, b, 245, 168, 98, 0.22); // Golden hour
+  palette256[208 + i] = mixRgb565(r, g, b, 28, 42, 92, 0.42);   // Cool twilight
+}
+
+// Enhance water, meadow, sand, cliff & farm tiles with cohesive SLTA-v2 256-color micro-texture
 function setTilePx(tidx, x, y, c) { tilePixels[tidx * 64 + y * 8 + x] = c; }
-// Water tiles (0..3) and moat tiles (18..19)
-setTilePx(0, 2, 2, 2); setTilePx(0, 3, 2, 2); setTilePx(0, 5, 6, 2);
-setTilePx(1, 5, 2, 2); setTilePx(1, 6, 2, 2); setTilePx(1, 2, 5, 2); setTilePx(1, 3, 5, 4);
-setTilePx(2, 1, 2, 4); setTilePx(2, 2, 2, 4); setTilePx(2, 5, 6, 4);
-setTilePx(3, 4, 2, 4); setTilePx(3, 5, 2, 4); setTilePx(3, 2, 5, 4); setTilePx(3, 6, 6, 2);
-setTilePx(18, 2, 3, 4); setTilePx(19, 5, 4, 4);
-// Warm sunlit sand ripple accents (4..5)
-setTilePx(4, 1, 2, 6); setTilePx(4, 2, 2, 6); setTilePx(4, 5, 5, 6); setTilePx(4, 6, 5, 6);
-setTilePx(5, 2, 3, 6); setTilePx(5, 3, 3, 6); setTilePx(5, 4, 6, 6);
-// Painterly grass tufts & tiny sunlit wildflowers (6..9)
-setTilePx(6, 1, 5, 11); setTilePx(6, 6, 2, 12); setTilePx(6, 5, 6, 12);
-setTilePx(7, 3, 2, 14); setTilePx(7, 2, 3, 11); setTilePx(7, 6, 5, 12);
-setTilePx(8, 2, 2, 31); setTilePx(8, 3, 2, 14); setTilePx(8, 5, 6, 11);
-setTilePx(9, 5, 3, 22); setTilePx(9, 4, 3, 14); setTilePx(9, 1, 6, 12);
-// Alpine rock striations & sunlit edges (10..11)
-setTilePx(10, 1, 1, 18); setTilePx(10, 2, 1, 18); setTilePx(10, 5, 6, 19); setTilePx(10, 6, 6, 19);
-setTilePx(11, 2, 2, 18); setTilePx(11, 3, 1, 18); setTilePx(11, 4, 5, 19); setTilePx(11, 5, 5, 19);
+// Water tiles (0..3) and moat tiles (18..19) using smooth 160..175 ocean ramp
+setTilePx(0, 2, 2, 164); setTilePx(0, 3, 2, 164); setTilePx(0, 5, 6, 163);
+setTilePx(1, 5, 2, 165); setTilePx(1, 6, 2, 164); setTilePx(1, 2, 5, 165); setTilePx(1, 3, 5, 173);
+setTilePx(2, 1, 2, 173); setTilePx(2, 2, 2, 174); setTilePx(2, 5, 6, 172);
+setTilePx(3, 4, 2, 174); setTilePx(3, 5, 2, 172); setTilePx(3, 2, 5, 173); setTilePx(3, 6, 6, 167);
+setTilePx(18, 2, 3, 173); setTilePx(19, 5, 4, 174);
+// Warm sunlit sand ripple accents (4..5) using 104..111 ramp
+setTilePx(4, 1, 2, 108); setTilePx(4, 2, 2, 109); setTilePx(4, 5, 5, 107); setTilePx(4, 6, 5, 108);
+setTilePx(5, 2, 3, 108); setTilePx(5, 3, 3, 110); setTilePx(5, 4, 6, 107);
+// Painterly grass tufts & soft sunlit highlights (6..9) using 96..103 ramp
+setTilePx(6, 1, 5, 101); setTilePx(6, 6, 2, 98);  setTilePx(6, 5, 6, 97);
+setTilePx(7, 3, 2, 102); setTilePx(7, 2, 3, 100); setTilePx(7, 6, 5, 98);
+setTilePx(8, 2, 2, 148); setTilePx(8, 3, 2, 103); setTilePx(8, 5, 6, 100);
+setTilePx(9, 5, 3, 147); setTilePx(9, 4, 3, 102); setTilePx(9, 1, 6, 98);
+// Alpine rock striations & sunlit edges (10..11) using 112..119 ramp
+setTilePx(10, 1, 1, 118); setTilePx(10, 2, 1, 117); setTilePx(10, 5, 6, 113); setTilePx(10, 6, 6, 112);
+setTilePx(11, 2, 2, 118); setTilePx(11, 3, 1, 119); setTilePx(11, 4, 5, 113); setTilePx(11, 5, 5, 112);
+// Subtle furrow gradients on farm tiles (14..16)
+setTilePx(14, 1, 2, 121); setTilePx(14, 2, 2, 122); setTilePx(14, 5, 5, 121);
+setTilePx(15, 3, 2, 101); setTilePx(15, 4, 5, 100);
+setTilePx(16, 2, 2, 146); setTilePx(16, 5, 4, 147);
+
 const tileMeta = JSON.parse(readFileSync(join(romDir, 'tiles8x8_meta.json'), 'utf8'));
 const spriteMeta = JSON.parse(readFileSync(join(romDir, 'sprites25d_meta.json'), 'utf8'))
   .sort((a, b) => a.index - b.index);
 
-if (palette565.length !== 32) throw new Error(`Expected 32 palette colors, got ${palette565.length}`);
+// Procedural directional shading on static trees, buildings & World Tree sprites
+// Top-left (NW) pixels lift to 32+c (warm sunlit highlight), bottom-right (SE) sink to 64+c (cool shadow).
+// Preserves 0xFF transparency and 0xF0..0xF3 tribe dye tokens strictly untouched!
+const SHADED_SPRITE_IDS = new Set([
+  16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30,
+  33, 34, 35, 36, 37, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53,
+  55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65,
+]);
+for (const s of spriteMeta) {
+  if (!SHADED_SPRITE_IDS.has(s.index)) continue;
+  const w = s.w, h = s.h;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const p = s.byteOffset + y * w + x;
+      const c = spritePixels[p];
+      if (c === 0xff || c >= 0xf0 || c >= 32) continue;
+      // Preserve crisp ink outline (0) and pure emissive/highlight colors (22, 23, 31)
+      if (c === 0 || c === 22 || c === 23 || c === 31) continue;
+      const nwScore = (1 - x / Math.max(1, w - 1)) * 0.5 + (1 - y / Math.max(1, h - 1)) * 0.5;
+      if (nwScore >= 0.68) spritePixels[p] = 32 + c;      // warm sunlit NW face
+      else if (nwScore <= 0.30) spritePixels[p] = 64 + c; // cool shaded SE face
+    }
+  }
+}
+
+if (palette565.length !== 32) throw new Error(`Expected 32 base palette colors, got ${palette565.length}`);
 if (tileMeta.length !== 20 || tilePixels.length !== 20 * 64) {
   throw new Error(`Expected 20 tiles (1280 bytes), got ${tileMeta.length} (${tilePixels.length} bytes)`);
 }
 if (spriteMeta.length !== 66) throw new Error(`Expected 66 sprites, got ${spriteMeta.length}`);
 
-// Header layout (32 bytes, little-endian):
+// SLTA-v2 Header layout (32 bytes, little-endian):
 //   0x00 magic 'SLTA' (0x41544C53)
-//   0x04 version (uint16=1), flags (uint16=0)
-//   0x08 palette_count (uint16=32), tribe_count (uint16=7)
+//   0x04 version (uint16=2), flags (uint16=0)
+//   0x08 palette_count (uint16=256), tribe_count (uint16=7)
 //   0x0C tile_count (uint16=20), sprite_count (uint16=66)
 //   0x10 tile_data_offset (uint32)
 //   0x14 sprite_desc_offset (uint32)
@@ -115,7 +197,7 @@ if (spriteMeta.length !== 66) throw new Error(`Expected 66 sprites, got ${sprite
 //   0x1C total_bytes (uint32)
 const headerBytes = 32;
 const palOffset = headerBytes;
-const palBytes = 32 * 2;
+const palBytes = 256 * 2;
 const dyeOffset = palOffset + palBytes;
 const dyeBytes = TRIBE_DYE_INDICES.length * 4 * 2;
 const tileOffset = dyeOffset + dyeBytes;
@@ -128,9 +210,9 @@ const totalBytes = spriteDataOffset + spriteDataBytes;
 
 const buf = Buffer.alloc(totalBytes);
 buf.writeUInt32LE(0x41544c53, 0x00); // 'SLTA'
-buf.writeUInt16LE(1, 0x04);          // version 1
-buf.writeUInt16LE(0, 0x06);          // flags: 0 = indexed RGB565 LUT + alpha(0xFF) + dye(0xF0..0xF3)
-buf.writeUInt16LE(32, 0x08);
+buf.writeUInt16LE(2, 0x04);          // version 2 (256-color RGB565 LUT)
+buf.writeUInt16LE(0, 0x06);          // flags: 0 = indexed 256-color LUT + alpha(0xFF) + dye(0xF0..0xF3)
+buf.writeUInt16LE(256, 0x08);
 buf.writeUInt16LE(TRIBE_DYE_INDICES.length, 0x0a);
 buf.writeUInt16LE(tileMeta.length, 0x0c);
 buf.writeUInt16LE(spriteMeta.length, 0x0e);
@@ -139,16 +221,16 @@ buf.writeUInt32LE(spriteDescOffset, 0x14);
 buf.writeUInt32LE(spriteDataOffset, 0x18);
 buf.writeUInt32LE(totalBytes, 0x1c);
 
-// Palette RGB565
-for (let i = 0; i < 32; i++) {
-  buf.writeUInt16LE(palette565[i] & 0xffff, palOffset + i * 2);
+// Palette RGB565 (256 entries)
+for (let i = 0; i < 256; i++) {
+  buf.writeUInt16LE(palette256[i] & 0xffff, palOffset + i * 2);
 }
 
 // 7x4 Tribe Dye LUT RGB565
 for (let t = 0; t < TRIBE_DYE_INDICES.length; t++) {
   for (let d = 0; d < 4; d++) {
     const idx = TRIBE_DYE_INDICES[t][d];
-    buf.writeUInt16LE(palette565[idx] & 0xffff, dyeOffset + (t * 4 + d) * 2);
+    buf.writeUInt16LE(palette256[idx] & 0xffff, dyeOffset + (t * 4 + d) * 2);
   }
 }
 
@@ -190,11 +272,11 @@ const atlasPath = join(outDir, 'atlas.bin');
 writeFileSync(atlasPath, buf);
 
 const manifest = {
-  format: 'SLTA-v1',
+  format: 'SLTA-v2',
   crc32: '0x' + checksum.toString(16).toUpperCase().padStart(8, '0'),
   totalBytes,
   paletteOffset: palOffset,
-  paletteCount: 32,
+  paletteCount: 256,
   dyeOffset,
   tribeCount: TRIBE_DYE_INDICES.length,
   tileOffset,

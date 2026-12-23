@@ -51,8 +51,11 @@ static const SpriteDesc *g_sdesc = 0;
 static const uint8_t  *g_spix   = 0;
 static uint32_t g_atlas_bytes   = 0;
 static int g_atlas_ok           = 0;
-static uint16_t g_pal_eclipse[32];
-static uint16_t g_wx_water_lut[2][5][7]; // [eclipse][weather 0..4][deep,deep_hi,mid,shal,shal_hi,foam_soft,foam]
+static uint16_t g_pal_eclipse[256];
+static uint16_t g_pal_tod[4][256];         // 0=DAY, 1=DUSK, 2=NIGHT, 3=DAWN
+static uint16_t g_wx_water_lut[4][5][7];   // [tod/eclipse][weather 0..4][deep..foam]
+static unsigned g_cur_tod = 0u;
+static unsigned g_base_tod = 99u;
 
 // Dirty-rect & static base-layer cache state
 static int g_base_valid = 0;
@@ -170,31 +173,53 @@ static void copy_rect_from_base(uint16_t *dst_fb, const uint16_t *src_fb,
 static inline uint16_t pack565(unsigned r, unsigned g, unsigned b);
 static inline uint16_t blend565_50(uint16_t a, uint16_t b);
 
+static inline uint16_t tint_tod_565(uint16_t c, unsigned idx, unsigned tod) {
+    if (tod == 0u) return c;
+    // Keep warm emissive lights (amber windows, torches, hearth glow) warmly lit at night!
+    int is_emissive = (idx == 22u || idx == 23u || idx == 26u || idx == 30u || (idx >= 144u && idx <= 151u));
+    unsigned r = (c >> 11) & 0x1fu, g = (c >> 5) & 0x3fu, b = c & 0x1fu;
+    if (tod == 1u) { // DUSK: gentle golden-amber hour
+        r = (r * 9u + 4u) >> 3; if (r > 31u) r = 31u;
+        g = (g * 8u) >> 3;
+        b = (b * 7u) >> 3;
+    } else if (tod == 2u) { // NIGHT: cool indigo twilight (readable, emissive glows warm)
+        if (is_emissive) return c;
+        r = (r * 5u + 1u) >> 3;
+        g = (g * 6u + 1u) >> 3;
+        b = (b * 8u + 4u) >> 3; if (b > 31u) b = 31u;
+    } else { // DAWN: soft morning peach warmth
+        r = (r * 9u + 2u) >> 3; if (r > 31u) r = 31u;
+        g = (g * 8u + 2u) >> 3; if (g > 63u) g = 63u;
+        b = (b * 8u) >> 3;
+    }
+    return pack565(r, g, b);
+}
+
 static void build_water_luts(void) {
-    for (int ec = 0; ec < 2; ec++) {
-        uint16_t base_deep = ec ? g_pal_eclipse[1] : g_pal565[1];
-        uint16_t base_mid  = ec ? g_pal_eclipse[2] : g_pal565[2];
-        uint16_t base_shal = ec ? g_pal_eclipse[3] : g_pal565[3];
-        uint16_t base_foam = ec ? g_pal_eclipse[4] : g_pal565[4];
+    for (int tod = 0; tod < 4; tod++) {
+        uint16_t base_deep = g_pal_tod[tod][1];
+        uint16_t base_mid  = g_pal_tod[tod][2];
+        uint16_t base_shal = g_pal_tod[tod][3];
+        uint16_t base_foam = g_pal_tod[tod][4];
         for (int lw = 0; lw < 5; lw++) {
             uint16_t c_deep = base_deep, c_mid = base_mid, c_shal = base_shal, c_foam = base_foam;
             if (lw == 3) {
-                c_deep = pack565(2, 10, 14);
-                c_mid  = pack565(4, 17, 21);
-                c_shal = pack565(5, 25, 23);
+                c_deep = blend565_50(base_deep, pack565(2, 10, 14));
+                c_mid  = blend565_50(base_mid,  pack565(4, 17, 21));
+                c_shal = blend565_50(base_shal, pack565(5, 25, 23));
             } else if (lw == 2) {
                 c_deep = blend565_50(c_deep, pack565(3, 12, 14));
                 c_mid  = blend565_50(c_mid,  pack565(6, 20, 21));
             } else if (lw == 4) {
                 c_shal = blend565_50(c_shal, pack565(10, 36, 20));
             }
-            g_wx_water_lut[ec][lw][0] = c_deep;
-            g_wx_water_lut[ec][lw][1] = blend565_50(c_deep, c_mid);
-            g_wx_water_lut[ec][lw][2] = c_mid;
-            g_wx_water_lut[ec][lw][3] = c_shal;
-            g_wx_water_lut[ec][lw][4] = blend565_50(c_mid, c_shal);
-            g_wx_water_lut[ec][lw][5] = blend565_50(c_shal, c_foam);
-            g_wx_water_lut[ec][lw][6] = c_foam;
+            g_wx_water_lut[tod][lw][0] = c_deep;
+            g_wx_water_lut[tod][lw][1] = blend565_50(c_deep, c_mid);
+            g_wx_water_lut[tod][lw][2] = c_mid;
+            g_wx_water_lut[tod][lw][3] = c_shal;
+            g_wx_water_lut[tod][lw][4] = blend565_50(c_mid, c_shal);
+            g_wx_water_lut[tod][lw][5] = blend565_50(c_shal, c_foam);
+            g_wx_water_lut[tod][lw][6] = c_foam;
         }
     }
 }
@@ -206,22 +231,28 @@ int vdma_atlas_init(void) {
     dcache_flush_range(ATLAS_ADDR, len);
 
     const AtlasHeader *hdr = (const AtlasHeader *)ATLAS_ADDR;
-    if (hdr->magic != 0x41544c53u || hdr->version != 1u ||
-        hdr->palette_count != 32u || hdr->tribe_count != 7u ||
+    if (hdr->magic != 0x41544c53u || hdr->version != 2u ||
+        hdr->palette_count != 256u || hdr->tribe_count != 7u ||
         hdr->tile_count != 20u || hdr->sprite_count != 66u ||
         hdr->total_bytes != len) {
         return 0;
     }
     const uint8_t *base = (const uint8_t *)ATLAS_ADDR;
     g_pal565 = (const uint16_t *)(base + 32u);
-    g_dye565 = (const uint16_t *)(base + 32u + 64u);
+    g_dye565 = (const uint16_t *)(base + 32u + 512u);
     g_tiles  = base + hdr->tile_data_offset;
     g_sdesc  = (const SpriteDesc *)(base + hdr->sprite_desc_offset);
     g_spix   = base + hdr->sprite_data_offset;
     g_atlas_bytes = len;
-    for (unsigned i = 0; i < 32u; i++) {
-        g_pal_eclipse[i] = eclipse_remap_565((uint8_t)i, g_pal565[i]);
+    for (unsigned i = 0; i < 256u; i++) {
+        uint16_t base_c = g_pal565[i];
+        g_pal_eclipse[i] = (i < 32u) ? eclipse_remap_565((uint8_t)i, base_c) : tint_tod_565(base_c, i, 2u);
+        for (unsigned t = 0; t < 4u; t++) {
+            g_pal_tod[t][i] = tint_tod_565(base_c, i, t);
+        }
     }
+    g_cur_tod = 0u;
+    g_base_tod = 99u;
     build_water_luts();
     g_base_valid = 0;
     g_bank_dirty_full[0] = 1;
@@ -304,8 +335,7 @@ static inline uint16_t resolve_px(uint8_t code, unsigned tribe, int eclipse) {
         unsigned t = (tribe < 7u) ? tribe : 0u;
         return g_dye565[t * 4u + (code - 0xf0u)];
     }
-    if (code < 32u) return eclipse ? g_pal_eclipse[code] : g_pal565[code];
-    return 0u;
+    return eclipse ? g_pal_eclipse[code] : g_pal_tod[g_cur_tod & 3u][code];
 }
 
 static void blit_sprite_clip(uint16_t *fb, unsigned sprite_id, int ox, int oy,
@@ -502,7 +532,7 @@ static void draw_water_tile_fx(uint16_t *fb, const uint8_t *terrain, const uint8
                                int tx, int ty, int wx, int wy, unsigned wphase, int eclipse) {
     uint8_t lw = zone_weather_at(weather, wx, wy);
     if (lw > 4u) lw = 0u;
-    const uint16_t *wlut = g_wx_water_lut[eclipse ? 1 : 0][lw];
+    const uint16_t *wlut = g_wx_water_lut[eclipse ? 2u : (g_cur_tod & 3u)][lw];
     uint16_t c_deep      = wlut[0];
     uint16_t c_deep_hi   = wlut[1];
     uint16_t c_mid       = wlut[2];
@@ -697,10 +727,10 @@ static void draw_tile_to_fb(uint32_t *fb32, const uint16_t *pal,
     for (int r = 0; r < max_r; r++) {
         uint32_t *dst = fb32 + (base_row + r) * 320 + bx_word;
         const uint8_t *sr = tp + r * 8;
-        dst[0] = ((uint32_t)pal[sr[1] & 31u] << 16) | pal[sr[0] & 31u];
-        dst[1] = ((uint32_t)pal[sr[3] & 31u] << 16) | pal[sr[2] & 31u];
-        dst[2] = ((uint32_t)pal[sr[5] & 31u] << 16) | pal[sr[4] & 31u];
-        dst[3] = ((uint32_t)pal[sr[7] & 31u] << 16) | pal[sr[6] & 31u];
+        dst[0] = ((uint32_t)pal[sr[1]] << 16) | pal[sr[0]];
+        dst[1] = ((uint32_t)pal[sr[3]] << 16) | pal[sr[2]];
+        dst[2] = ((uint32_t)pal[sr[5]] << 16) | pal[sr[4]];
+        dst[3] = ((uint32_t)pal[sr[7]] << 16) | pal[sr[6]];
     }
 }
 
@@ -715,7 +745,7 @@ static void draw_tile_overlay_transparent(uint16_t *fb, const uint16_t *pal,
         const uint8_t *sr = tp + r * 8;
         for (int c = 0; c < 8; c++) {
             uint8_t idx = sr[c];
-            if (idx == 0xffu || idx >= 32u) continue;
+            if (idx == 0xffu) continue;
             dst[c] = pal[idx];
         }
     }
@@ -743,7 +773,37 @@ static void draw_terrain_cell_to_base(uint16_t *fb, uint32_t *fb32, const uint16
         int base_row = ty * 8;
         int max_r = (base_row + 8 > HUD_Y) ? (HUD_Y - base_row) : 8;
         int bx = tx * 8;
-        // Tabletop 2.5D terrain edge transitions & directional bevels (zero extra RAM).
+        // Tabletop 2.5D terrain edge transitions, wet-sand AO & directional bevels (zero extra RAM).
+        if ((tv == 2u || tv == 3u) && bv == 0u) {
+            // Wet-sand / shoreline ambient-occlusion slope bordering water (softens land-sea transition)
+            int w_n = (wy > 0) && (terrain[(wy - 1) * GRID_W + wx] <= 1u);
+            int w_s = (wy + 1 < GRID_H) && (terrain[(wy + 1) * GRID_W + wx] <= 1u);
+            int w_w = (wx > 0) && (terrain[wy * GRID_W + (wx - 1)] <= 1u);
+            int w_e = (wx + 1 < GRID_W) && (terrain[wy * GRID_W + (wx + 1)] <= 1u);
+            if (w_n || w_s || w_w || w_e) {
+                uint16_t wet = (tv == 2u) ? pal[106] : shadow565_soft(pal[10]);
+                if (w_n) {
+                    uint16_t *top = fb + base_row * (int)VDMA_W + bx;
+                    for (int c = 0; c < 8; c++) top[c] = blend565_50(top[c], wet);
+                }
+                if (w_s && max_r == 8) {
+                    uint16_t *bot = fb + (base_row + 7) * (int)VDMA_W + bx;
+                    for (int c = 0; c < 8; c++) bot[c] = blend565_50(bot[c], wet);
+                }
+                if (w_w) {
+                    for (int r = 0; r < max_r; r++) {
+                        uint16_t *px = fb + (base_row + r) * (int)VDMA_W + bx;
+                        *px = blend565_50(*px, wet);
+                    }
+                }
+                if (w_e) {
+                    for (int r = 0; r < max_r; r++) {
+                        uint16_t *px = fb + (base_row + r) * (int)VDMA_W + bx + 7;
+                        *px = blend565_50(*px, wet);
+                    }
+                }
+            }
+        }
         if (tv == 2u && bv == 0u) {
             // Soft warm sand-to-grass dappled border
             int g_n = (wy > 0) && (terrain[(wy - 1) * GRID_W + wx] == 3u);
@@ -1085,12 +1145,14 @@ void vdma_render_world(
     unsigned wphase = tick >> 3;   // Calm, slow ocean glide: 1 px every 8 ticks
     unsigned wstep  = tick >> 1;   // Smooth 8-row-band sweep synced to BOTH banks (half the work)
     unsigned whash = weather_sig(weather);
-    const uint16_t *pal = eclipse ? g_pal_eclipse : g_pal565;
+    unsigned tod = eclipse ? 2u : ((tick / 160u) & 3u);
+    g_cur_tod = tod;
+    const uint16_t *pal = eclipse ? g_pal_eclipse : g_pal_tod[tod];
 
     if (g_vdma_frames == 0u) g_vdma_vsync_start = (st >> 16) & 0xffffu;
 
     int need_rebuild = !g_base_valid || (view_mode != g_base_view) || (eclipse != g_base_eclipse) ||
-                       (whash != g_base_weather_hash) ||
+                       (tod != g_base_tod) || (whash != g_base_weather_hash) ||
                        (!is_global && ((cam_x != g_base_cam_x) || (cam_y != g_base_cam_y) || (tree_stage != g_base_tree_stage)));
     int water_step = (g_base_valid && wstep != g_base_wstep);
     if (need_rebuild) {
@@ -1100,6 +1162,7 @@ void vdma_render_world(
             rebuild_base_layer(terrain, res, amt, species, bldg, owner, farm_growth, territory, weather,
                                cam_x, cam_y, tree_stage, frame, wphase, eclipse, view_mode);
         }
+        g_base_tod = tod;
         g_base_weather_hash = whash;
         g_base_wstep = wstep;
         g_water_band_dirty[0] = 0;
