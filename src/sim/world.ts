@@ -2449,13 +2449,54 @@ export class SimWorld {
     return this.resourceType[cell] === ResourceType.TREE && this.resourceAmt[cell] > 0;
   }
 
+  private nextFireCell(start: number): number {
+    const limit = (GRID_H - 1) * GRID_W;
+    for (let i = start; i < limit; i++) {
+      const x = i % GRID_W;
+      if (x === 0 || x === GRID_W - 1) continue;
+      if (this.tileFire[i] !== 0) return i;
+    }
+    return -1;
+  }
+
+  private nextActiveBuildingCell(start: number): number {
+    const limit = (GRID_H - 1) * GRID_W;
+    for (let i = start; i < limit; i++) {
+      const x = i % GRID_W;
+      if (x === 0 || x === GRID_W - 1) continue;
+      const b = this.building[i];
+      if (b !== BuildingType.NONE && b !== BuildingType.ROAD && b !== BuildingType.BRIDGE) return i;
+    }
+    return -1;
+  }
+
+  private nextAliveNpc(start: number): number {
+    for (let id = start; id < MAX_NPCS; id++) {
+      if (this.npcAlive[id] !== 0) return id;
+    }
+    return -1;
+  }
+
+  private nextAliveAnimal(start: number): number {
+    for (let aid = start; aid < MAX_ANIMALS; aid++) {
+      if (this.animAlive[aid] !== 0) return aid;
+    }
+    return -1;
+  }
+
+  private nextAliveBoat(start: number): number {
+    for (let bid = start; bid < MAX_BOATS; bid++) {
+      if (this.boatAlive[bid] !== 0) return bid;
+    }
+    return -1;
+  }
+
   private updateTileFires(): void {
-    for (let y = 1; y < GRID_H - 1; y++) {
-      const row = y * GRID_W;
-      for (let x = 1; x < GRID_W - 1; x++) {
-        const i = row + x;
-        const f = this.tileFire[i];
-        if (f === 0) continue;
+    for (let i = this.nextFireCell(GRID_W + 1); i >= 0; i = this.nextFireCell(i + 1)) {
+      const x = i % GRID_W;
+      const y = (i / GRID_W) | 0;
+      const f = this.tileFire[i];
+      if (f === 0) continue;
 
         const localW = this.getLocalWeatherAt(x, y);
         // Smoke & ember particles
@@ -2531,7 +2572,6 @@ export class SimWorld {
         if (this.lfsr.nextBits(1) === 0) {
           this.tileFire[i] = f > 0 ? f - 1 : 0;
         }
-      }
     }
   }
 
@@ -2620,11 +2660,11 @@ export class SimWorld {
   private updateFarmsAndBuildings(): void {
     const halfTick = (this.tick % 14) === 0;
 
-    for (let y = 1; y < GRID_H - 1; y++) {
-      for (let x = 1; x < GRID_W - 1; x++) {
-        const i = y * GRID_W + x;
-        const b = this.building[i];
-        if (b === BuildingType.NONE || b === BuildingType.ROAD || b === BuildingType.BRIDGE) continue;
+    for (let i = this.nextActiveBuildingCell(GRID_W + 1); i >= 0; i = this.nextActiveBuildingCell(i + 1)) {
+      const x = i % GRID_W;
+      const y = (i / GRID_W) | 0;
+      const b = this.building[i];
+      if (b === BuildingType.NONE || b === BuildingType.ROAD || b === BuildingType.BRIDGE) continue;
 
         const own = this.owner[i] as TribeId;
         const localW = this.getLocalWeatherAt(x, y);
@@ -2802,7 +2842,6 @@ export class SimWorld {
             this.spawnParticle(x * 8 + 4, y * 8 - 4, 0, -1, 7, 20);
           }
         }
-      }
     }
   }
 
@@ -3026,7 +3065,7 @@ export class SimWorld {
     const doHungerTick = (this.tick % SIM_RULES.hungerTickInterval) === 0;
     const dayPhase = this.getDayPhase();
 
-    for (let id = 0; id < MAX_NPCS; id++) {
+    for (let id = this.nextAliveNpc(0); id >= 0; id = this.nextAliveNpc(id + 1)) {
       if (this.npcAlive[id] === 0) continue;
 
       if (this.npcCooldown[id] > 0) this.npcCooldown[id]--;
@@ -4395,7 +4434,7 @@ export class SimWorld {
   private updateAnimals(): void {
     const doBioTick = (this.tick & 7) === 0;
 
-    for (let aid = 0; aid < MAX_ANIMALS; aid++) {
+    for (let aid = this.nextAliveAnimal(0); aid >= 0; aid = this.nextAliveAnimal(aid + 1)) {
       if (this.animAlive[aid] === 0) continue;
       if (this.animFlash[aid] > 0) this.animFlash[aid]--;
 
@@ -4588,7 +4627,7 @@ export class SimWorld {
   }
 
   private updateBoats(): void {
-    for (let bid = 0; bid < MAX_BOATS; bid++) {
+    for (let bid = this.nextAliveBoat(0); bid >= 0; bid = this.nextAliveBoat(bid + 1)) {
       if (this.boatAlive[bid] === 0) continue;
 
       const tribe = this.boatTribe[bid] as TribeId;

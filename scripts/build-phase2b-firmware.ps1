@@ -1,4 +1,4 @@
-param([string]$VivadoRoot='D:\AMDDesignTools\2026.1')
+param([string]$VivadoRoot='D:\AMDDesignTools\2026.1',[switch]$Clean)
 $ErrorActionPreference='Stop'
 $root=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $build=Join-Path $root 'build\phase2b\firmware'
@@ -18,15 +18,19 @@ if (!(Test-Path (Join-Path $vendor '.git'))) {
 }
 $actual=git -C $vendor rev-parse HEAD
 if ($actual -ne $revision) {throw "QuickJS checkout must be at $revision"}
-Copy-Item -LiteralPath (Get-ChildItem -LiteralPath $vendor -File | Where-Object Extension -in '.c','.h' | Select-Object -ExpandProperty FullName) -Destination $qjs -Force
-$source=Join-Path $qjs 'quickjs.c'
-$code=Get-Content -LiteralPath $source -Raw
-$code=$code.Replace('#include <stdlib.h>',"#include <stdlib.h>`n#include <malloc.h>")
-$code=$code.Replace('#define CONFIG_ATOMICS','/* Atomics require OS threads; disabled on the bare-metal processor. */')
-$code=$code.Replace('    js_atomics_free_waiters(rt);','    /* No Atomics waiters exist in the bare-metal runtime. */')
-$code=$code.Replace('res = -tm.tm_gmtoff / 60;','res = 0; /* The board uses UTC. */')
-$code=$code.Replace('#include "quickjs.h"',"#include `"quickjs.h`"`n#define CONFIG_VERSION `"2026-06-04`"")
-[IO.File]::WriteAllText($source,$code,[Text.UTF8Encoding]::new($false))
+$qjsStamp=Join-Path $qjs '.patched_rev'
+if ($Clean -or !(Test-Path $qjsStamp) -or ((Get-Content $qjsStamp -Raw).Trim() -ne $revision)) {
+    Copy-Item -LiteralPath (Get-ChildItem -LiteralPath $vendor -File | Where-Object Extension -in '.c','.h' | Select-Object -ExpandProperty FullName) -Destination $qjs -Force
+    $source=Join-Path $qjs 'quickjs.c'
+    $code=Get-Content -LiteralPath $source -Raw
+    $code=$code.Replace('#include <stdlib.h>',"#include <stdlib.h>`n#include <malloc.h>")
+    $code=$code.Replace('#define CONFIG_ATOMICS','/* Atomics require OS threads; disabled on the bare-metal processor. */')
+    $code=$code.Replace('    js_atomics_free_waiters(rt);','    /* No Atomics waiters exist in the bare-metal runtime. */')
+    $code=$code.Replace('res = -tm.tm_gmtoff / 60;','res = 0; /* The board uses UTC. */')
+    $code=$code.Replace('#include "quickjs.h"',"#include `"quickjs.h`"`n#define CONFIG_VERSION `"2026-06-04`"")
+    [IO.File]::WriteAllText($source,$code,[Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText($qjsStamp,$revision,[Text.UTF8Encoding]::new($false))
+}
 
 Push-Location $root
 try {
@@ -39,10 +43,19 @@ try {
 $flags=@('-mlittle-endian','-mcpu=v11.0','-mxl-barrel-shift','-mxl-pattern-compare','-mno-xl-soft-mul','-mno-xl-soft-div','-O2','-ffunction-sections','-fdata-sections','-fno-strict-aliasing','-G0',"-I$qjs","-I$build")
 Push-Location $build
 try {
-    $sources=@('quickjs.c','cutils.c','dtoa.c','libunicode.c','libregexp.c') | ForEach-Object {Join-Path $qjs $_}
-    $sources+=@('board.c','main.c','start.S','assets.S') | ForEach-Object {Join-Path $firmware $_}
+    $qjsSources=@('quickjs.c','cutils.c','dtoa.c','libunicode.c','libregexp.c') | ForEach-Object {Join-Path $qjs $_}
+    $fwSources=@('board.c','main.c','start.S','assets.S') | ForEach-Object {Join-Path $firmware $_}
     $objects=@()
-    foreach ($file in $sources) {
+    foreach ($file in $qjsSources) {
+        $object=[IO.Path]::GetFileNameWithoutExtension($file)+'.o'
+        if ($Clean -or !(Test-Path $object) -or ((Get-Item $object).LastWriteTimeUtc -lt (Get-Item $file).LastWriteTimeUtc)) {
+            Write-Host "Compile $file"
+            & $cc @flags -c $file -o $object
+            if ($LASTEXITCODE) {throw "Compilation failed: $file"}
+        }
+        $objects+=$object
+    }
+    foreach ($file in $fwSources) {
         $object=[IO.Path]::GetFileNameWithoutExtension($file)+'.o'
         Write-Host "Compile $file"
         & $cc @flags -c $file -o $object
