@@ -1,19 +1,19 @@
 {
     "status":  "PASS",
-    "timestampUtc":  "2026-12-23T08:50:13.9604550Z",
+    "timestampUtc":  "2026-12-23T09:38:52.3215054Z",
     "gitBranch":  "main",
-    "gitCommit":  "e64e423",
+    "gitCommit":  "2bcd36f",
     "mode":  "program",
-    "firmwareTag":  "P2B_RST_RESEED",
-    "elfSize":  "1632864\t   1584\t 244584\t1879032\t 1cabf8\tsiliconarium.elf",
+    "firmwareTag":  "P2B_M1_VDMA",
+    "elfSize":  "1633904\t   1584\t 129384\t1764872\t 1aee08\tsiliconarium.elf",
     "port":  "COM3",
     "targetTick":  600,
     "lastTickReached":  600,
-    "totalWallSeconds":  58.42,
-    "simElapsedSeconds":  22.78,
-    "bootMs":  2699.2,
-    "overallTicksPerSec":  26.34,
-    "pureSimTicksPerSec":  48.94,
+    "totalWallSeconds":  54.31,
+    "simElapsedSeconds":  22.38,
+    "bootMs":  3386.1,
+    "overallTicksPerSec":  26.81,
+    "pureSimTicksPerSec":  49.71,
     "matchedReferenceCount":  121,
     "goldenPassedCount":  4,
     "retryCount":  0,
@@ -21,75 +21,75 @@
     "profiling":  {
                       "stepAll":  {
                                       "count":  600,
-                                      "avgMs":  20.43,
-                                      "p50Ms":  17.36,
-                                      "p95Ms":  36.58,
-                                      "maxMs":  49.05,
-                                      "totalSec":  12.26
+                                      "avgMs":  20.12,
+                                      "p50Ms":  17.03,
+                                      "p95Ms":  36.55,
+                                      "maxMs":  49.1,
+                                      "totalSec":  12.07
                                   },
                       "stepNormal":  {
                                          "count":  360,
-                                         "avgMs":  15.18,
-                                         "p50Ms":  15.28,
-                                         "p95Ms":  19.18,
-                                         "maxMs":  39.36,
-                                         "totalSec":  5.46
+                                         "avgMs":  14.89,
+                                         "p50Ms":  14.89,
+                                         "p95Ms":  18.7,
+                                         "maxMs":  41.78,
+                                         "totalSec":  5.36
                                      },
                       "stepBuildings":  {
                                             "count":  85,
-                                            "avgMs":  28.72,
-                                            "p50Ms":  26.75,
-                                            "p95Ms":  43.62,
-                                            "maxMs":  48.7,
-                                            "totalSec":  2.44
+                                            "avgMs":  28.36,
+                                            "p50Ms":  26.36,
+                                            "p95Ms":  43.33,
+                                            "maxMs":  47.96,
+                                            "totalSec":  2.41
                                         },
                       "stepPheromone":  {
                                             "count":  100,
-                                            "avgMs":  32.71,
-                                            "p50Ms":  31.51,
-                                            "p95Ms":  45.59,
-                                            "maxMs":  49.05,
-                                            "totalSec":  3.27
+                                            "avgMs":  32.35,
+                                            "p50Ms":  31.07,
+                                            "p95Ms":  44.17,
+                                            "maxMs":  49.1,
+                                            "totalSec":  3.23
                                         },
                       "stepTerritory":  {
                                             "count":  75,
-                                            "avgMs":  29.65,
-                                            "p50Ms":  27.85,
-                                            "p95Ms":  45.89,
-                                            "maxMs":  49.05,
-                                            "totalSec":  2.22
+                                            "avgMs":  29.37,
+                                            "p50Ms":  27.96,
+                                            "p95Ms":  45.06,
+                                            "maxMs":  49.1,
+                                            "totalSec":  2.2
                                         },
                       "stepFire":  {
                                        "count":  60,
-                                       "avgMs":  31.44,
-                                       "p50Ms":  30.15,
-                                       "p95Ms":  47.65,
-                                       "maxMs":  49.05,
-                                       "totalSec":  1.89
+                                       "avgMs":  31.16,
+                                       "p50Ms":  29.65,
+                                       "p95Ms":  47.19,
+                                       "maxMs":  49.1,
+                                       "totalSec":  1.87
                                    },
                       "stepRegrow":  {
                                          "count":  30,
-                                         "avgMs":  34.07,
-                                         "p50Ms":  32.17,
-                                         "p95Ms":  47.76,
-                                         "maxMs":  49.05,
-                                         "totalSec":  1.02
+                                         "avgMs":  33.79,
+                                         "p50Ms":  32.14,
+                                         "p95Ms":  47.32,
+                                         "maxMs":  49.1,
+                                         "totalSec":  1.01
                                      },
                       "stepWorldTree":  {
                                             "count":  25,
-                                            "avgMs":  38.06,
-                                            "p50Ms":  36.92,
-                                            "p95Ms":  47.58,
-                                            "maxMs":  49.05,
-                                            "totalSec":  0.95
+                                            "avgMs":  37.72,
+                                            "p50Ms":  36.97,
+                                            "p95Ms":  47.16,
+                                            "maxMs":  49.1,
+                                            "totalSec":  0.94
                                         },
                       "publishAndAck":  {
                                             "count":  121,
-                                            "avgMs":  87,
-                                            "p50Ms":  87.1,
-                                            "p95Ms":  94.48,
-                                            "maxMs":  96.76,
-                                            "totalSec":  10.53
+                                            "avgMs":  85.22,
+                                            "p50Ms":  85.02,
+                                            "p95Ms":  92.85,
+                                            "maxMs":  95.91,
+                                            "totalSec":  10.31
                                         }
                   },
     "goldenCheckpoints":  [
@@ -114,7 +114,7 @@
                                   "tribes":  5,
                                   "worldTreeStage":  0,
                                   "worldTreeVitality":  103,
-                                  "elapsedSeconds":  2.1,
+                                  "elapsedSeconds":  2.08,
                                   "golden":  true
                               },
                               {
@@ -126,7 +126,7 @@
                                   "tribes":  5,
                                   "worldTreeStage":  0,
                                   "worldTreeVitality":  148,
-                                  "elapsedSeconds":  8.55,
+                                  "elapsedSeconds":  8.42,
                                   "golden":  true
                               },
                               {
@@ -138,24 +138,24 @@
                                   "tribes":  5,
                                   "worldTreeStage":  1,
                                   "worldTreeVitality":  267,
-                                  "elapsedSeconds":  22.78,
+                                  "elapsedSeconds":  22.38,
                                   "golden":  true
                               }
                           ],
     "vivadoReports":  {
-                          "wnsNs":  0.994,
+                          "wnsNs":  0.529,
                           "tnsNs":  0,
-                          "whsNs":  0.03,
+                          "whsNs":  0.035,
                           "thsNs":  0,
-                          "lutsUsed":  13261,
+                          "lutsUsed":  14625,
                           "lutsTotal":  20800,
-                          "lutsPct":  63.75,
-                          "regsUsed":  12057,
+                          "lutsPct":  70.31,
+                          "regsUsed":  13785,
                           "regsTotal":  41600,
-                          "regsPct":  28.98,
-                          "bramUsed":  46,
+                          "regsPct":  33.14,
+                          "bramUsed":  47,
                           "bramTotal":  50,
-                          "bramPct":  92,
+                          "bramPct":  94,
                           "dspsUsed":  9,
                           "dspsTotal":  90,
                           "dspsPct":  10

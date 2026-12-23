@@ -25,7 +25,14 @@ module phase0_top #(
     output wire       ext_tx_ack,
     output wire [14:0] map_status,
     output wire [31:0] map_tick,
-    output wire [31:0] map_hash
+    output wire [31:0] map_hash,
+    output wire        pixel_clk_out,
+    input  wire        vdma_enable,
+    output wire        vdma_req_tog,
+    output wire [8:0]  vdma_req_row,
+    output wire        vdma_vblank_tog,
+    output wire [9:0]  vdma_rd_addr,
+    input  wire [31:0] vdma_rd_data
 );
     (* ASYNC_REG = "TRUE" *) logic [3:0] reset_sync = 4'hf;
     always_ff @(posedge sys_clk_50m or negedge sys_rst_n) begin
@@ -161,7 +168,10 @@ module phase0_top #(
         .map_status(map_status), .map_tick(map_tick), .map_hash(map_hash), .repro_locked_out(repro_locked_pixel), .ready(hdmi_out_en),
         .clk_p(hdmi_clk_p), .clk_n(hdmi_clk_n), .d_p(hdmi_d_p), .d_n(hdmi_d_n),
         .active_view(view_mode_pixel), .underrun(underrun_pixel),.world_uart_tx(world_uart_tx),
-        .world_display_bcd(world_display_bcd),.world_display_toggle(world_display_toggle)
+        .world_display_bcd(world_display_bcd),.world_display_toggle(world_display_toggle),
+        .pixel_clk_out(pixel_clk_out),
+        .vdma_enable(vdma_enable),.vdma_req_tog(vdma_req_tog),.vdma_req_row(vdma_req_row),
+        .vdma_vblank_tog(vdma_vblank_tog),.vdma_rd_addr(vdma_rd_addr),.vdma_rd_data(vdma_rd_data)
     );
     // Fixed-mode DVI-compatible output does not use EDID. The board has pull-ups.
     assign hdmi_scl = 1'bz;

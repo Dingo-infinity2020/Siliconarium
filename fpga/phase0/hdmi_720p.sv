@@ -25,7 +25,14 @@ module hdmi_720p #(
     output wire        underrun,
     output wire        world_uart_tx,
     output wire [23:0] world_display_bcd,
-    output wire        world_display_toggle
+    output wire        world_display_toggle,
+    output wire        pixel_clk_out,
+    input  wire        vdma_enable,
+    output wire        vdma_req_tog,
+    output wire [8:0]  vdma_req_row,
+    output wire        vdma_vblank_tog,
+    output wire [9:0]  vdma_rd_addr,
+    input  wire [31:0] vdma_rd_data
 );
     wire pll_fb, pll_fb_buffered, clk27_unbuffered, clk27, pll_locked;
     wire mmcm_fb, mmcm_fb_buffered, pixel_unbuffered, serial_unbuffered;
@@ -55,6 +62,7 @@ module hdmi_720p #(
     BUFG mmcm_feedback (.I(mmcm_fb), .O(mmcm_fb_buffered));
     BUFG pixel_buf (.I(pixel_unbuffered), .O(pixel_clk));
     BUFG serial_buf (.I(serial_unbuffered), .O(serial_clk));
+    assign pixel_clk_out = pixel_clk;
 
     wire video_async_reset = reset | !pll_locked | !mmcm_locked;
     (* ASYNC_REG = "TRUE" *) logic [3:0] video_reset_sync = 4'hf;
@@ -81,10 +89,13 @@ module hdmi_720p #(
             .ext_tx_req(ext_tx_req), .ext_tx_data(ext_tx_data), .ext_tx_ack(ext_tx_ack),
             .map_status(map_status), .map_tick(map_tick), .map_hash(map_hash), .repro_locked_out(repro_locked_out), .rgb(rgb),
             .de(de), .hsync(hsync), .vsync(vsync), .active_view(active_view), .underrun(underrun),
-            .world_uart_tx(world_uart_tx),.world_display_bcd(world_display_bcd),.world_display_toggle(world_display_toggle)
+            .world_uart_tx(world_uart_tx),.world_display_bcd(world_display_bcd),.world_display_toggle(world_display_toggle),
+            .vdma_enable(vdma_enable),.vdma_req_tog(vdma_req_tog),.vdma_req_row(vdma_req_row),
+            .vdma_vblank_tog(vdma_vblank_tog),.vdma_rd_addr(vdma_rd_addr),.vdma_rd_data(vdma_rd_data)
         );
     end else begin : bars_render
         assign ext_tx_ack=0; assign map_status=0; assign map_tick=0; assign map_hash=0; assign repro_locked_out=0;
+        assign vdma_req_tog=0; assign vdma_req_row=0; assign vdma_vblank_tog=0; assign vdma_rd_addr=0;
         video_colorbars_720p bars (
             .clk(pixel_clk), .reset(video_reset), .rgb(rgb),
             .de(de), .hsync(hsync), .vsync(vsync)

@@ -23,7 +23,13 @@ module world_video_720p #(
     output logic        underrun,
     output wire         world_uart_tx,
     output wire [23:0]  world_display_bcd,
-    output wire         world_display_toggle
+    output wire         world_display_toggle,
+    input  wire         vdma_enable,
+    output logic        vdma_req_tog,
+    output logic [8:0]  vdma_req_row,
+    output logic        vdma_vblank_tog,
+    output wire  [9:0]  vdma_rd_addr,
+    input  wire  [31:0] vdma_rd_data
 );
     logic [10:0] x;
     logic [9:0] y;
@@ -157,6 +163,7 @@ module world_video_720p #(
     wire scan_bank = y[1];
     wire active = !reset && x<1280 && y<720;
     wire row_ready = scan_bank ? bank_valid[1] && row1==scan_row : bank_valid[0] && row0==scan_row;
+    assign vdma_rd_addr = scan_row[0] ? (10'd320 + {1'b0, scan_x[9:1]}) : {1'b0, scan_x[9:1]};
     logic [4:0] read0, read1;
     always_ff @(posedge clk) begin
         if (write_valid && !reset && !write_bank) bank0[write_x]<=write_color;
@@ -167,7 +174,15 @@ module world_video_720p #(
     always_ff @(posedge clk) begin
         if (reset) begin
             write_bank<=0; write_row<=0; row0<=0; row1<=0; bank_valid<=0; underrun<=0;
+            vdma_req_tog<=0; vdma_req_row<=0; vdma_vblank_tog<=0;
         end else begin
+            if (prefill || next_line) begin
+                vdma_req_row<=target_row;
+                vdma_req_tog<=~vdma_req_tog;
+            end
+            if (x==0 && y==720) begin
+                vdma_vblank_tog<=~vdma_vblank_tog;
+            end
             if (render_done) begin
                 bank_valid[write_bank]<=1;
                 if (write_bank) row1<=write_row;
@@ -242,6 +257,12 @@ module world_video_720p #(
     logic [2:0] glyph_column1, glyph_row1, glyph_row2;
     logic [7:0] char_q, font_q;
     logic [4:0] scene_q;
+    logic [15:0] vdma_rgb565_q;
+    wire [23:0] vdma_rgb888 = {
+        vdma_rgb565_q[15:11], vdma_rgb565_q[15:13],
+        vdma_rgb565_q[10:5],  vdma_rgb565_q[10:9],
+        vdma_rgb565_q[4:0],   vdma_rgb565_q[4:2]
+    };
     // Tier 2: exact Eclipse & localized Lightning CLUT index remap (0 BRAM36)
     logic [9:0] sx1, sx2;
     logic [8:0] sy1, sy2;
@@ -297,7 +318,7 @@ module world_video_720p #(
             scan_bank1<=0; row_ready1<=0; glyph_active1<=0; glyph_active2<=0;
             bar1<=0; bar2<=0; separator1<=0; separator2<=0;
             sx1<=0; sx2<=0; sy1<=0; sy2<=0;
-            glyph_column1<=0; glyph_row1<=0; glyph_row2<=0; char_q<=32; font_q<=0; scene_q<=0; rgb<=0;
+            glyph_column1<=0; glyph_row1<=0; glyph_row2<=0; char_q<=32; font_q<=0; scene_q<=0; vdma_rgb565_q<=0; rgb<=0;
         end else begin
             // Stage 1 aligns the synchronous line read with character ROM data.
             de1<=active; hs1<=x>=1390 && x<1430; vs1<=y>=725 && y<730;
@@ -313,9 +334,10 @@ module world_video_720p #(
             font_q<=font_rom[font_addr]; glyph_row2<=glyph_row1; glyph_active2<=glyph_active1;
             bar2<=bar1; separator2<=separator1;
             scene_q<=row_ready1 ? (scan_bank1 ? read1 : read0) : 24;
+            vdma_rgb565_q<=sx1[0] ? vdma_rd_data[31:16] : vdma_rd_data[15:0];
 
-            // Stage 3 expands the 5-bit index to RGB888 for the TMDS encoder.
-            rgb<=palette_rom[final_index]; de<=de2; hsync<=hs2; vsync<=vs2;
+            // Stage 3 expands the 5-bit index (or RGB565 framebuffer) to RGB888 for the TMDS encoder.
+            rgb<=(vdma_enable && de2) ? vdma_rgb888 : palette_rom[final_index]; de<=de2; hsync<=hs2; vsync<=vs2;
         end
     end
 endmodule

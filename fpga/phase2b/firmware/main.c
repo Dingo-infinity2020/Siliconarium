@@ -7,6 +7,79 @@
 #include "model_constants.h"
 
 #define MAP_BRIDGE 0x40610000u
+#define VDMA_BASE  0x40620000u
+#define VDMA_BANK0 0x8F000000u
+#define VDMA_BANK1 0x8F100000u
+#define VDMA_W     640u
+#define VDMA_H     360u
+static inline uint16_t rgb565(unsigned r, unsigned g, unsigned b) {
+    return (uint16_t)(((r & 0x1fu) << 11) | ((g & 0x3fu) << 5) | (b & 0x1fu));
+}
+static void vdma_flush_dcache(uint32_t addr, uint32_t bytes) {
+    uint32_t end = addr + bytes;
+    for (uint32_t p = addr; p < end; p += 16u) {
+        __asm__ volatile("wdc.flush %0, r0" :: "r"(p) : "memory");
+    }
+}
+static void vdma_fill_pattern(uint32_t base, int bank) {
+    volatile uint32_t *fb32 = (volatile uint32_t *)base;
+    for (unsigned y = 0; y < VDMA_H; y++) {
+        for (unsigned x = 0; x < VDMA_W; x += 2) {
+            uint16_t p[2];
+            for (int k = 0; k < 2; k++) {
+                unsigned px = x + (unsigned)k;
+                int border = (px < 4 || px >= VDMA_W - 4 || y < 4 || y >= VDMA_H - 4);
+                int grid = ((px % 40) == 0 || (y % 40) == 0);
+                if (border) {
+                    p[k] = bank ? rgb565(31, 63, 31) : rgb565(31, 50, 0);
+                } else if (grid) {
+                    p[k] = rgb565(8, 16, 10);
+                } else if (bank == 0) {
+                    p[k] = rgb565(px / 40, y / 6, 16 + (px / 42));
+                } else {
+                    p[k] = rgb565(12 + (y / 19), 20 + (px / 16), (px / 40));
+                }
+            }
+            fb32[(y * VDMA_W + x) >> 1] = ((uint32_t)p[1] << 16) | (uint32_t)p[0];
+        }
+    }
+    vdma_flush_dcache(base, VDMA_W * VDMA_H * 2u);
+}
+static void vdma_selftest(void) {
+    volatile uint32_t *vdma = (volatile uint32_t *)VDMA_BASE;
+    vdma[0] = 0x4u; // disable + clear underrun
+    vdma[2] = VDMA_BANK0;
+    vdma[3] = VDMA_BANK1;
+    vdma_fill_pattern(VDMA_BANK0, 0);
+    vdma_fill_pattern(VDMA_BANK1, 1);
+    uint32_t st0 = vdma[1];
+    unsigned b0 = st0 & 1u;
+    unsigned v0 = (st0 >> 16) & 0xffffu;
+    vdma[0] = 0x5u; // enable + clear underrun
+    // Wait for >= 2 vblank frames on Bank 0
+    uint32_t st1 = vdma[1];
+    while ((uint16_t)(((st1 >> 16) & 0xffffu) - v0) < 2u) {
+        st1 = vdma[1];
+    }
+    // Request tear-free page flip aligned to next vblank
+    vdma[0] = 0x3u; // enable + flip_req
+    uint32_t st2 = vdma[1];
+    while (st2 & 2u) {
+        st2 = vdma[1];
+    }
+    unsigned v_flip = (st2 >> 16) & 0xffffu;
+    while ((uint16_t)(((vdma[1] >> 16) & 0xffffu) - v_flip) < 2u) {}
+    uint32_t st3 = vdma[1];
+    unsigned b1 = st3 & 1u;
+    unsigned v1 = (st3 >> 16) & 0xffffu;
+    unsigned und = (st3 >> 8) & 0xffu;
+    // Restore default PPU scanout so the live Siliconarium world renders normally.
+    vdma[0] = 0x0u;
+    printf("M1 VDMA %s B0=%08lX B1=%08lX VSYNC=%u->%u BANK=%u->%u UND=%u\r\n",
+        (und == 0 && b1 != b0) ? "OK" : "WARN",
+        (unsigned long)VDMA_BANK0, (unsigned long)VDMA_BANK1,
+        v0, v1, b0, b1, und);
+}
 static inline void map_put(uint8_t b) {
     volatile uint32_t *m = (volatile uint32_t *)MAP_BRIDGE;
     while (m[1] & 1u) {}
@@ -34,7 +107,6 @@ extern void uart_clear_rx(uint32_t base);
 
 typedef struct { uint32_t low, high; } Cell;
 static Cell previous[GRID_CELLS];
-static Cell boot_cells[GRID_CELLS];
 static uint16_t addresses[MAX_EDITS];
 static uint8_t packet[18 + 9 * MAX_EDITS];
 static uint8_t vis_packet[2 + 8 + MAX_VIS_ENTS * 6 + MAX_VIS_PARTS * 3 + 2];
@@ -3196,7 +3268,7 @@ static void project_and_publish(
 
 int main(void) {
     board_init(); setvbuf(stdout, NULL, _IONBF, 0);
-    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_RST_RESEED\r\n");
+    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M1_VDMA\r\n");
     JSRuntime *runtime = JS_NewRuntime();
     if (!runtime) { printf("FAULT runtime allocation\r\n"); return 1; }
     JS_SetMemoryLimit(runtime, 96 * 1024 * 1024); JS_SetMaxStackSize(runtime, 512 * 1024);
@@ -3255,7 +3327,7 @@ int main(void) {
         printf("FAULT initial map %08lX\r\n", (unsigned long)boot_h);
         return 1;
     }
-    memcpy(boot_cells, previous, sizeof(previous));
+    vdma_selftest();
     unsigned last_rst_tog = (map_status_read() >> 31) & 1u;
     int key_init = 0;
     unsigned last_k1 = 0, last_k2 = 0, last_k3 = 0;
@@ -3292,8 +3364,9 @@ int main(void) {
             JS_FreeValue(ctx, sarg);
             if (JS_IsException(rr)) fatal_js(ctx, "resetWorld");
             JS_FreeValue(ctx, rr);
-            // phase0_top resets its BRAM map to the deterministic boot snapshot on sys_rst_n.
-            memcpy(previous, boot_cells, sizeof(previous));
+            // phase2_world_uart keeps its BRAM map across sys_rst_n, so previous[]
+            // already matches the FPGA map byte-for-byte. Do NOT overwrite previous[].
+            wait_map_idle();
             repro_locked = 0;
             g_repro_locked = 0;
             JS_SetProperty(ctx, world, atoms.reproLock, JS_NewBool(ctx, 0));

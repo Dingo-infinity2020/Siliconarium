@@ -35,6 +35,10 @@ module phase2b_top (
     wire [14:0] map_status;
     wire [31:0] map_tick, map_hash;
     wire [3:0] console_led;
+    wire pixel_clk, vdma_enable, vdma_req_tog, vdma_vblank_tog;
+    wire [8:0] vdma_req_row;
+    wire [9:0] vdma_rd_addr;
+    wire [31:0] vdma_rd_data;
     // Debounce physical RESET (sys_rst_n, active low) in 50 MHz domain and emit a
     // toggle bit on release so the display console is already out of reset when MicroBlaze reseeds.
     (* ASYNC_REG = "TRUE" *) reg rst_sync1 = 1'b1, rst_sync2 = 1'b1;
@@ -67,7 +71,10 @@ module phase2b_top (
         .console_rx(uart_rxd), .console_tx(uart_txd),
         .map_tx_req(map_tx_req), .map_tx_data(map_tx_data), .map_tx_ack(map_tx_ack),
         .map_status(map_status), .map_tick(map_tick), .map_hash(map_hash),
-        .rst_btn_tog(rst_btn_tog)
+        .rst_btn_tog(rst_btn_tog),
+        .pixel_clk(pixel_clk), .vdma_enable(vdma_enable),
+        .vdma_req_tog(vdma_req_tog), .vdma_req_row(vdma_req_row),
+        .vdma_vblank_tog(vdma_vblank_tog), .vdma_rd_addr(vdma_rd_addr), .vdma_rd_data(vdma_rd_data)
     );
 
     phase0_top #(.STATIC_WORLD(1), .DYNAMIC_WORLD(1), .AUTONOMOUS_WORLD(1)) console (
@@ -77,7 +84,10 @@ module phase2b_top (
         .hdmi_hpd(hdmi_hpd), .hdmi_scl(hdmi_scl), .hdmi_sda(hdmi_sda),
         .uart_rxd(1'b1), .uart_txd(),
         .ext_tx_req(map_tx_req), .ext_tx_data(map_tx_data), .ext_tx_ack(map_tx_ack),
-        .map_status(map_status), .map_tick(map_tick), .map_hash(map_hash)
+        .map_status(map_status), .map_tick(map_tick), .map_hash(map_hash),
+        .pixel_clk_out(pixel_clk), .vdma_enable(vdma_enable),
+        .vdma_req_tog(vdma_req_tog), .vdma_req_row(vdma_req_row),
+        .vdma_vblank_tog(vdma_vblank_tog), .vdma_rd_addr(vdma_rd_addr), .vdma_rd_data(vdma_rd_data)
     );
     assign led={console_led[3:2],!ddr_calibrated,console_led[0]};
 endmodule
