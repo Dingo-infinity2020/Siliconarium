@@ -38,13 +38,15 @@ try {
     if ($LASTEXITCODE) {throw 'State export failed'}
     npm exec --yes --package esbuild@0.25.12 -- esbuild fpga/phase2b/model.ts --bundle --platform=neutral --format=iife --target=es2020 --minify --outfile="$build/model.js"
     if ($LASTEXITCODE) {throw 'Model bundle failed'}
+    node scripts/build-ply2d-atlas.mjs $build
+    if ($LASTEXITCODE) {throw 'Atlas build failed'}
 } finally {Pop-Location}
 
 $flags=@('-mlittle-endian','-mcpu=v11.0','-mxl-barrel-shift','-mxl-pattern-compare','-mno-xl-soft-mul','-mno-xl-soft-div','-O2','-ffunction-sections','-fdata-sections','-fno-strict-aliasing','-G0',"-I$qjs","-I$build")
 Push-Location $build
 try {
     $qjsSources=@('quickjs.c','cutils.c','dtoa.c','libunicode.c','libregexp.c') | ForEach-Object {Join-Path $qjs $_}
-    $fwSources=@('board.c','main.c','start.S','assets.S') | ForEach-Object {Join-Path $firmware $_}
+    $fwSources=@('board.c','main.c','vdma_compositor.c','start.S','assets.S') | ForEach-Object {Join-Path $firmware $_}
     $objects=@()
     foreach ($file in $qjsSources) {
         $object=[IO.Path]::GetFileNameWithoutExtension($file)+'.o'

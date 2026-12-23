@@ -10,3 +10,8 @@ model_js_end:
 initial_state:
     .incbin "initial_state.bin"
 initial_state_end:
+    .balign 4
+    .global atlas_bin, atlas_bin_end
+atlas_bin:
+    .incbin "atlas.bin"
+atlas_bin_end:

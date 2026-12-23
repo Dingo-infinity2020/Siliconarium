@@ -45,23 +45,40 @@ static void vdma_fill_pattern(uint32_t base, int bank) {
     }
     vdma_flush_dcache(base, VDMA_W * VDMA_H * 2u);
 }
+extern int vdma_atlas_init(void);
+extern uint32_t vdma_atlas_size(void);
+extern void vdma_invalidate_all(void);
+extern void vdma_get_stats(uint32_t *out_frames, uint32_t *out_full, uint32_t *out_dvsync, uint32_t *out_und);
+extern void vdma_render_world(
+    const uint8_t *terrain, const uint8_t *res, const uint8_t *amt,
+    const uint8_t *species, const uint8_t *bldg, const uint8_t *owner,
+    const uint8_t *farm_growth,
+    int cam_x, int cam_y, unsigned tree_stage, unsigned tick, int eclipse,
+    const uint8_t *ent_buf, unsigned ent_count,
+    const uint8_t *part_buf, unsigned part_count,
+    unsigned pop, unsigned year, unsigned tribes, unsigned vitality,
+    int auto_cam, unsigned speed_idx, int repro_locked);
+static int g_m2_active = 0;
+static unsigned g_last_ent_cnt = 0;
+static unsigned g_last_part_cnt = 0;
+static int g_last_cam_x = 0, g_last_cam_y = 0, g_last_eclipse = 0;
+
 static void vdma_selftest(void) {
     volatile uint32_t *vdma = (volatile uint32_t *)VDMA_BASE;
     vdma[0] = 0x4u; // disable + clear underrun
     vdma[2] = VDMA_BANK0;
     vdma[3] = VDMA_BANK1;
+    int atlas_ok = vdma_atlas_init();
     vdma_fill_pattern(VDMA_BANK0, 0);
     vdma_fill_pattern(VDMA_BANK1, 1);
     uint32_t st0 = vdma[1];
     unsigned b0 = st0 & 1u;
     unsigned v0 = (st0 >> 16) & 0xffffu;
     vdma[0] = 0x5u; // enable + clear underrun
-    // Wait for >= 2 vblank frames on Bank 0
     uint32_t st1 = vdma[1];
     while ((uint16_t)(((st1 >> 16) & 0xffffu) - v0) < 2u) {
         st1 = vdma[1];
     }
-    // Request tear-free page flip aligned to next vblank
     vdma[0] = 0x3u; // enable + flip_req
     uint32_t st2 = vdma[1];
     while (st2 & 2u) {
@@ -73,11 +90,11 @@ static void vdma_selftest(void) {
     unsigned b1 = st3 & 1u;
     unsigned v1 = (st3 >> 16) & 0xffffu;
     unsigned und = (st3 >> 8) & 0xffu;
-    // Restore default PPU scanout so the live Siliconarium world renders normally.
-    vdma[0] = 0x0u;
-    printf("M1 VDMA %s B0=%08lX B1=%08lX VSYNC=%u->%u BANK=%u->%u UND=%u\r\n",
-        (und == 0 && b1 != b0) ? "OK" : "WARN",
-        (unsigned long)VDMA_BANK0, (unsigned long)VDMA_BANK1,
+    g_m2_active = atlas_ok;
+    printf("M2 VDMA %s ATLAS=%s(%luB@8F200000) VSYNC=%u->%u BANK=%u->%u UND=%u\r\n",
+        (und == 0 && b1 != b0 && atlas_ok) ? "OK" : "WARN",
+        atlas_ok ? "OK" : "FAIL",
+        (unsigned long)vdma_atlas_size(),
         v0, v1, b0, b1, und);
 }
 static inline void map_put(uint8_t b) {
@@ -3054,7 +3071,7 @@ static inline void pack_vis_ent(
     write16(p + 4, hi);
 }
 
-static void send_visual_frame(JSContext *ctx, JSValueConst world, uint32_t tick) {
+static void send_visual_frame(JSContext *ctx, JSValueConst world, uint32_t tick, int publish_uart) {
     int32_t wt_x = i32_atom(ctx, world, atoms.worldTreeX);
     int32_t wt_y = i32_atom(ctx, world, atoms.worldTreeY);
     int32_t focus_x = wt_x;
@@ -3178,12 +3195,19 @@ static void send_visual_frame(JSContext *ctx, JSValueConst world, uint32_t tick)
     vis_packet[6] = flags;
     vis_packet[7] = zone_byte;
     write16(vis_packet + 8, (uint16_t)(tick & 0xffffu));
+    g_last_cam_x = cam_x;
+    g_last_cam_y = cam_y;
+    g_last_eclipse = (cel == CELESTIAL_ECLIPSE) ? 1 : 0;
+    g_last_ent_cnt = ent_cnt;
+    g_last_part_cnt = part_cnt;
 
     unsigned payload_len = 8u + ent_cnt * 6u + part_cnt * 3u;
     write16(vis_packet + 2u + payload_len, crc16(vis_packet + 2u, payload_len));
     unsigned total_len = 2u + payload_len + 2u;
-    wait_map_idle();
-    for (unsigned i = 0; i < total_len; i++) map_put(vis_packet[i]);
+    if (publish_uart) {
+        wait_map_idle();
+        for (unsigned i = 0; i < total_len; i++) map_put(vis_packet[i]);
+    }
 }
 
 static void project_and_publish(
@@ -3268,7 +3292,7 @@ static void project_and_publish(
 
 int main(void) {
     board_init(); setvbuf(stdout, NULL, _IONBF, 0);
-    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M1_VDMA\r\n");
+    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M2_HUD_FAST\r\n");
     JSRuntime *runtime = JS_NewRuntime();
     if (!runtime) { printf("FAULT runtime allocation\r\n"); return 1; }
     JS_SetMemoryLimit(runtime, 96 * 1024 * 1024); JS_SetMaxStackSize(runtime, 512 * 1024);
@@ -3346,7 +3370,25 @@ int main(void) {
         if (need_log) {
             project_and_publish(ctx, world, tick, pop, year, stage, vitality, 1, &full_hash, &map_hash);
         }
-        send_visual_frame(ctx, world, tick);
+        send_visual_frame(ctx, world, tick, need_log);
+        if (g_m2_active) {
+            vdma_render_world(
+                live.terrain, live.resource, live.amount, live.species,
+                live.building, live.owner, live.farm,
+                g_last_cam_x, g_last_cam_y, stage, tick, g_last_eclipse,
+                vis_packet + 10, g_last_ent_cnt,
+                vis_packet + 10 + g_last_ent_cnt * 6u, g_last_part_cnt,
+                pop, year, tribes, vitality, g_auto_cam, speed_idx, repro_locked);
+            if (tick == 60u || tick == 240u || tick == 600u) {
+                uint32_t vf = 0, vfull = 0, vdv = 0, vund = 0;
+                vdma_get_stats(&vf, &vfull, &vdv, &vund);
+                uint32_t fps_x10 = vdv ? (vf * 600u) / vdv : 0u;
+                printf("M2 HUD STATS T=%lu VFRAMES=%lu FULL=%lu DVSYNC=%lu VDMA_FPS=%lu.%lu UND=%lu\r\n",
+                    (unsigned long)tick, (unsigned long)vf, (unsigned long)vfull,
+                    (unsigned long)vdv, (unsigned long)(fps_x10 / 10u), (unsigned long)(fps_x10 % 10u),
+                    (unsigned long)vund);
+            }
+        }
         if (need_log) {
             printf("SILICONARIUM FPGA T=%lu C=%08lX H=%08lX P=%u Y=%u A=%u S=%u V=%u\r\n",
                 (unsigned long)tick, (unsigned long)full_hash, (unsigned long)map_hash, pop, year, tribes, stage, vitality);
@@ -3367,6 +3409,7 @@ int main(void) {
             // phase2_world_uart keeps its BRAM map across sys_rst_n, so previous[]
             // already matches the FPGA map byte-for-byte. Do NOT overwrite previous[].
             wait_map_idle();
+            vdma_invalidate_all();
             repro_locked = 0;
             g_repro_locked = 0;
             JS_SetProperty(ctx, world, atoms.reproLock, JS_NewBool(ctx, 0));
@@ -3387,6 +3430,7 @@ int main(void) {
                 if (k1 != last_k1) {
                     last_k1 = k1;
                     g_auto_cam = !g_auto_cam;
+                    vdma_invalidate_all();
                     printf("KEY1 CAM=%s\r\n", g_auto_cam ? "AUTO" : "FIXED");
                 }
                 if (k2 != last_k2) {
