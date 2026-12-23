@@ -16,7 +16,7 @@ extern int uart_get(uint32_t base);
 extern void uart_clear_rx(uint32_t base);
 
 typedef struct { uint32_t low, high; } Cell;
-static Cell current[GRID_CELLS], previous[GRID_CELLS];
+static Cell previous[GRID_CELLS];
 static uint16_t addresses[MAX_EDITS];
 static uint8_t packet[18 + 9 * MAX_EDITS];
 
@@ -479,6 +479,61 @@ static JSValue next_alive_boat(JSContext *ctx, JSValueConst world, int argc, JSV
     return JS_NewInt32(ctx, -1);
 }
 
+static JSValue find_nearby_other_tribe_npc(JSContext *ctx, JSValueConst world, int argc, JSValueConst *argv) {
+    (void)world;
+    if (argc < 3) return JS_NewInt32(ctx, -1);
+    int32_t tx, ty, tribe;
+    JS_ToInt32(ctx, &tx, argv[0]);
+    JS_ToInt32(ctx, &ty, argv[1]);
+    JS_ToInt32(ctx, &tribe, argv[2]);
+    int32_t y0 = ty > 0 ? ty - 1 : 0;
+    int32_t y1 = ty + 1 < GRID_H ? ty + 1 : GRID_H - 1;
+    int32_t x0 = tx > 0 ? tx - 1 : 0;
+    int32_t x1 = tx + 1 < GRID_W ? tx + 1 : GRID_W - 1;
+    const int16_t *head = live.tile_npc_head;
+    const int16_t *next = live.npc_next_in_tile;
+    const uint8_t *alive = live.npc_alive;
+    const uint8_t *ntribe = live.npc_tribe;
+    for (int32_t ny = y0; ny <= y1; ny++) {
+        int32_t row = ny * GRID_W;
+        for (int32_t nx = x0; nx <= x1; nx++) {
+            int32_t nid = head[row + nx];
+            while (nid != -1) {
+                if (alive[nid] == 1 && ntribe[nid] != tribe) {
+                    return JS_NewInt32(ctx, nid);
+                }
+                nid = next[nid];
+            }
+        }
+    }
+    return JS_NewInt32(ctx, -1);
+}
+
+static JSValue get_diplomacy(JSContext *ctx, JSValueConst world, int argc, JSValueConst *argv) {
+    (void)world;
+    if (argc < 2) return JS_NewInt32(ctx, 0);
+    int32_t a, b;
+    JS_ToInt32(ctx, &a, argv[0]);
+    JS_ToInt32(ctx, &b, argv[1]);
+    if (a == 0 || b == 0 || a == b) return JS_NewInt32(ctx, 0);
+    return JS_NewInt32(ctx, live.diplomacy[a * (MAX_TRIBES + 1) + b]);
+}
+
+static JSValue has_any_rival(JSContext *ctx, JSValueConst world, int argc, JSValueConst *argv) {
+    if (argc < 1) return JS_NewBool(ctx, 0);
+    int32_t tribe;
+    JS_ToInt32(ctx, &tribe, argv[0]);
+    uint32_t active = field_atom(ctx, world, atoms.activeTribeCount);
+    const uint8_t *dip = live.diplomacy;
+    int32_t base = tribe * (MAX_TRIBES + 1);
+    for (int32_t o = 1; o <= (int32_t)active; o++) {
+        if (o != tribe && dip[base + o] == DIPLOMACY_RIVAL) {
+            return JS_NewBool(ctx, 1);
+        }
+    }
+    return JS_NewBool(ctx, 0);
+}
+
 static JSValue recompute_counts(JSContext *ctx, JSValueConst world, int argc, JSValueConst *argv) {
     (void)argc; (void)argv;
     const size_t t_bytes = 2 * (MAX_TRIBES + 1);
@@ -674,44 +729,118 @@ static JSValue update_territory(JSContext *ctx, JSValueConst world, int argc, JS
 }
 
 // Same packed cell format as src/sim/fpgaMap.ts, followed by the neighbor cache.
-static void project(unsigned tree_stage) {
+static inline Cell pack_cell_interior(
+    unsigned i, unsigned ti, unsigned ei, unsigned tri,
+    unsigned resource, unsigned amt_i, unsigned sp_i, unsigned b_i,
+    unsigned o_i, unsigned str_i, unsigned fire_i, unsigned farm_i,
+    unsigned decor_i, unsigned road_i, unsigned tree_age_i,
+    unsigned dry, unsigned tree_stage,
+    const uint8_t *terrain, const uint8_t *elev, const uint8_t *terr) {
+    unsigned stage = 0;
+    if (b_i == BUILDING_FARM) stage = min_u(15, farm_i);
+    else if (resource == RESOURCE_TREE && amt_i >= 5) {
+        stage = (tree_age_i >= 1750 || (dry && sp_i != SPECIES_PINE && tree_age_i >= 950)) ? 3 : (tree_age_i >= 1050 ? 2 : 1);
+    } else if (resource == RESOURCE_WORLD_TREE) stage = tree_stage;
+    unsigned fire = min_u(7, fire_i), flags = 0;
+    unsigned is_shallow = (ti == 1);
+
+    unsigned n = i - GRID_W;
+    unsigned nt = terrain[n];
+    if (nt == 5) flags |= 1u;
+    if (elev[n] < ei) flags |= 16u;
+    if (is_shallow ? nt >= 2 : nt <= 1) flags |= 256u;
+    if (terr[n] != tri) flags |= 4096u;
+
+    n = i + 1;
+    nt = terrain[n];
+    if (nt == 5) flags |= 2u;
+    if (elev[n] < ei) flags |= 32u;
+    if (is_shallow ? nt >= 2 : nt <= 1) flags |= 512u;
+    if (terr[n] != tri) flags |= 8192u;
+
+    n = i + GRID_W;
+    nt = terrain[n];
+    if (nt == 5) flags |= 4u;
+    if (elev[n] < ei) flags |= 64u;
+    if (is_shallow ? nt >= 2 : nt <= 1) flags |= 1024u;
+    if (terr[n] != tri) flags |= 16384u;
+
+    n = i - 1;
+    nt = terrain[n];
+    if (nt == 5) flags |= 8u;
+    if (elev[n] < ei) flags |= 128u;
+    if (is_shallow ? nt >= 2 : nt <= 1) flags |= 2048u;
+    if (terr[n] != tri) flags |= 32768u;
+
+    Cell c;
+    c.low = ti | (ei << 3) | (resource << 6) |
+        (min_u(15, amt_i) << 9) | (sp_i << 13) | (b_i << 15) |
+        (o_i << 20) | (tri << 23) | ((str_i >> 4) << 26) | (fire << 30);
+    c.high = (fire >> 2) | (stage << 1) | (decor_i << 5) | ((road_i >= 10 ? 1u : 0u) << 7) | (flags << 8);
+    return c;
+}
+
+static inline Cell pack_cell_border(
+    unsigned x, unsigned y, unsigned i, unsigned ti, unsigned ei, unsigned tri,
+    unsigned resource, unsigned amt_i, unsigned sp_i, unsigned b_i,
+    unsigned o_i, unsigned str_i, unsigned fire_i, unsigned farm_i,
+    unsigned decor_i, unsigned road_i, unsigned tree_age_i,
+    unsigned dry, unsigned tree_stage,
+    const uint8_t *terrain, const uint8_t *elev, const uint8_t *terr) {
+    unsigned stage = 0;
+    if (b_i == BUILDING_FARM) stage = min_u(15, farm_i);
+    else if (resource == RESOURCE_TREE && amt_i >= 5) {
+        stage = (tree_age_i >= 1750 || (dry && sp_i != SPECIES_PINE && tree_age_i >= 950)) ? 3 : (tree_age_i >= 1050 ? 2 : 1);
+    } else if (resource == RESOURCE_WORLD_TREE) stage = tree_stage;
+    unsigned fire = min_u(7, fire_i), flags = 0;
+    unsigned is_shallow = (ti == 1);
+    int neighbors[4] = { y ? (int)i - GRID_W : -1, x + 1 < GRID_W ? (int)i + 1 : -1,
+        y + 1 < GRID_H ? (int)i + GRID_W : -1, x ? (int)i - 1 : -1 };
+    for (unsigned dir = 0; dir < 4; dir++) {
+        int n = neighbors[dir];
+        if (n < 0) { flags |= 1u << (12 + dir); continue; }
+        unsigned nt = terrain[n];
+        if (nt == 5) flags |= 1u << dir;
+        if (elev[n] < ei) flags |= 1u << (4 + dir);
+        if (is_shallow ? nt >= 2 : nt <= 1) flags |= 1u << (8 + dir);
+        if (terr[n] != tri) flags |= 1u << (12 + dir);
+    }
+    Cell c;
+    c.low = ti | (ei << 3) | (resource << 6) |
+        (min_u(15, amt_i) << 9) | (sp_i << 13) | (b_i << 15) |
+        (o_i << 20) | (tri << 23) | ((str_i >> 4) << 26) | (fire << 30);
+    c.high = (fire >> 2) | (stage << 1) | (decor_i << 5) | ((road_i >= 10 ? 1u : 0u) << 7) | (flags << 8);
+    return c;
+}
+
+static uint32_t project_init(unsigned tree_stage) {
     const uint8_t *terrain = live.terrain, *elev = live.elevation, *res = live.resource, *amt = live.amount;
     const uint8_t *sp = live.species, *bldg = live.building, *own = live.owner, *terr = live.territory;
     const uint8_t *str = live.strength, *fire_arr = live.fire, *farm = live.farm, *decor = live.decor;
     const uint8_t *road = live.road, *weather = live.weather;
     const uint16_t *tree_age = live.tree_age;
-
+    uint32_t h = 0x811c9dc5u;
     for (unsigned y = 0; y < GRID_H; y++) {
         unsigned wy_off = (y / 18) * WEATHER_W;
         unsigned wx = 0, wx_cnt = 0;
+        int inner_y = (y > 0 && y < GRID_H - 1);
         for (unsigned x = 0; x < GRID_W; x++) {
-            unsigned i = y * GRID_W + x, resource = res[i], stage = 0;
-            if (bldg[i] == BUILDING_FARM) stage = min_u(15, farm[i]);
-            else if (resource == RESOURCE_TREE && amt[i] >= 5) {
-                unsigned age = tree_age[i];
-                unsigned dry = weather[wy_off + wx] == WEATHER_DROUGHT;
-                stage = (age >= 1750 || (dry && sp[i] != SPECIES_PINE && age >= 950)) ? 3 : (age >= 1050 ? 2 : 1);
-            } else if (resource == RESOURCE_WORLD_TREE) stage = tree_stage;
-            unsigned fire = min_u(7, fire_arr[i]), flags = 0;
-            int neighbors[4] = { y ? (int)i - GRID_W : -1, x + 1 < GRID_W ? (int)i + 1 : -1,
-                y + 1 < GRID_H ? (int)i + GRID_W : -1, x ? (int)i - 1 : -1 };
-            unsigned ti = terrain[i], ei = elev[i], tri = terr[i];
-            for (unsigned dir = 0; dir < 4; dir++) {
-                int n = neighbors[dir];
-                if (n < 0) { flags |= 1u << (12 + dir); continue; }
-                unsigned nt = terrain[n];
-                if (nt == 5) flags |= 1u << dir;
-                if (elev[n] < ei) flags |= 1u << (4 + dir);
-                if (ti == 1 ? nt >= 2 : nt <= 1) flags |= 1u << (8 + dir);
-                if (terr[n] != tri) flags |= 1u << (12 + dir);
-            }
-            current[i].low = ti | ((uint32_t)ei << 3) | ((uint32_t)resource << 6) |
-                (min_u(15, amt[i]) << 9) | ((uint32_t)sp[i] << 13) | ((uint32_t)bldg[i] << 15) |
-                ((uint32_t)own[i] << 20) | ((uint32_t)tri << 23) | ((uint32_t)(str[i] >> 4) << 26) | (fire << 30);
-            current[i].high = (fire >> 2) | (stage << 1) | ((uint32_t)decor[i] << 5) | ((road[i] >= 10 ? 1u : 0u) << 7) | (flags << 8);
+            unsigned i = y * GRID_W + x;
+            unsigned dry = weather[wy_off + wx] == WEATHER_DROUGHT;
+            Cell c = (inner_y && x > 0 && x < GRID_W - 1)
+                ? pack_cell_interior(i, terrain[i], elev[i], terr[i], res[i], amt[i], sp[i], bldg[i],
+                    own[i], str[i], fire_arr[i], farm[i], decor[i], road[i], tree_age[i],
+                    dry, tree_stage, terrain, elev, terr)
+                : pack_cell_border(x, y, i, terrain[i], elev[i], terr[i], res[i], amt[i], sp[i], bldg[i],
+                    own[i], str[i], fire_arr[i], farm[i], decor[i], road[i], tree_age[i],
+                    dry, tree_stage, terrain, elev, terr);
+            previous[i] = c;
+            h = (h ^ c.low) * 0x01000193u;
+            h = (h ^ c.high) * 0x01000193u;
             if (++wx_cnt == 20) { wx_cnt = 0; wx++; }
         }
     }
+    return h;
 }
 
 static uint32_t hash_map(const Cell *cells) {
@@ -769,20 +898,80 @@ static void send_delta(unsigned count, uint32_t tick, unsigned population, unsig
     }
 }
 
-static uint32_t publish_map(uint32_t tick, unsigned population, unsigned year) {
+static void project_and_publish(
+    JSContext *ctx, JSValueConst world,
+    uint32_t tick, unsigned population, unsigned year,
+    unsigned tree_stage, unsigned vitality,
+    uint32_t *out_full_hash, uint32_t *out_map_hash) {
+    const uint8_t *terrain = live.terrain, *elev = live.elevation, *res = live.resource, *amt = live.amount;
+    const uint8_t *sp = live.species, *bldg = live.building, *own = live.owner, *terr = live.territory;
+    const uint8_t *str = live.strength, *fire_arr = live.fire, *farm = live.farm, *decor = live.decor;
+    const uint8_t *road = live.road, *weather = live.weather;
+    const uint16_t *tree_age = live.tree_age;
+
+    uint32_t chk_h = 2166136261u;
+    uint32_t map_h = 0x811c9dc5u;
     unsigned count = 0;
-    for (unsigned i = 0; i < GRID_CELLS; i++) if (current[i].low != previous[i].low || current[i].high != previous[i].high) {
-        previous[i] = current[i]; addresses[count++] = (uint16_t)i;
-        if (count == MAX_EDITS) { send_delta(count, tick, population, year, hash_map(previous)); count = 0; }
+
+    for (unsigned y = 0; y < GRID_H; y++) {
+        unsigned wy_off = (y / 18) * WEATHER_W;
+        unsigned wx = 0, wx_cnt = 0;
+        int inner_y = (y > 0 && y < GRID_H - 1);
+        for (unsigned x = 0; x < GRID_W; x++) {
+            unsigned i = y * GRID_W + x;
+            unsigned ti = terrain[i], ei = elev[i], bi = bldg[i], ai = amt[i], spi = sp[i], fi = fire_arr[i];
+            uint32_t cv = ti | (ei << 3) | (bi << 6) | (ai << 11) | (spi << 15) | (fi << 17);
+            chk_h = (chk_h ^ cv) * 16777619u;
+
+            unsigned dry = weather[wy_off + wx] == WEATHER_DROUGHT;
+            Cell c = (inner_y && x > 0 && x < GRID_W - 1)
+                ? pack_cell_interior(i, ti, ei, terr[i], res[i], ai, spi, bi,
+                    own[i], str[i], fi, farm[i], decor[i], road[i], tree_age[i],
+                    dry, tree_stage, terrain, elev, terr)
+                : pack_cell_border(x, y, i, ti, ei, terr[i], res[i], ai, spi, bi,
+                    own[i], str[i], fi, farm[i], decor[i], road[i], tree_age[i],
+                    dry, tree_stage, terrain, elev, terr);
+
+            if (c.low != previous[i].low || c.high != previous[i].high) {
+                previous[i] = c;
+                addresses[count++] = (uint16_t)i;
+                if (count == MAX_EDITS) {
+                    send_delta(count, tick, population, year, hash_map(previous));
+                    count = 0;
+                }
+            }
+            map_h = (map_h ^ c.low) * 0x01000193u;
+            map_h = (map_h ^ c.high) * 0x01000193u;
+            if (++wx_cnt == 20) { wx_cnt = 0; wx++; }
+        }
     }
-    uint32_t hash = hash_map(previous);
-    send_delta(count, tick, population, year, hash);
-    return hash;
+
+    const uint8_t *alive = live.npc_alive;
+    const int16_t *nx = live.npc_x, *ny = live.npc_y;
+    const uint16_t *genes = live.npc_genes;
+    for (unsigned id = 0; id < MAX_NPCS; id++) {
+        if (alive[id] == 1) {
+            uint32_t v = ((uint32_t)(uint16_t)nx[id] & 0xfffu) ^
+                (((uint32_t)(uint16_t)ny[id] & 0xfffu) << 12) ^
+                ((uint32_t)genes[id] << 4);
+            chk_h = (chk_h ^ v) * 16777619u;
+        }
+    }
+    const uint8_t *wg = live.weather, *wm = live.weather_moisture;
+    for (unsigned w = 0; w < WEATHER_CELLS; w++) {
+        chk_h = (chk_h ^ (uint32_t)wg[w] ^ ((uint32_t)wm[w] << 3)) * 16777619u;
+    }
+    uint32_t wt_w = field_atom(ctx, world, atoms.worldTreeWrath);
+    chk_h = (chk_h ^ (vitality | (tree_stage << 11) | (wt_w << 15))) * 16777619u;
+
+    send_delta(count, tick, population, year, map_h);
+    *out_full_hash = chk_h;
+    *out_map_hash = map_h;
 }
 
 int main(void) {
     board_init(); setvbuf(stdout, NULL, _IONBF, 0);
-    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_OPT1\r\n");
+    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_OPT2\r\n");
     JSRuntime *runtime = JS_NewRuntime();
     if (!runtime) { printf("FAULT runtime allocation\r\n"); return 1; }
     JS_SetMemoryLimit(runtime, 96 * 1024 * 1024); JS_SetMaxStackSize(runtime, 512 * 1024);
@@ -823,18 +1012,20 @@ int main(void) {
     JS_SetPropertyStr(ctx, world, "nextAliveNpc", JS_NewCFunction(ctx, next_alive_npc, "nextAliveNpc", 1));
     JS_SetPropertyStr(ctx, world, "nextAliveAnimal", JS_NewCFunction(ctx, next_alive_animal, "nextAliveAnimal", 1));
     JS_SetPropertyStr(ctx, world, "nextAliveBoat", JS_NewCFunction(ctx, next_alive_boat, "nextAliveBoat", 1));
+    JS_SetPropertyStr(ctx, world, "findNearbyOtherTribeNpc", JS_NewCFunction(ctx, find_nearby_other_tribe_npc, "findNearbyOtherTribeNpc", 3));
+    JS_SetPropertyStr(ctx, world, "getDiplomacy", JS_NewCFunction(ctx, get_diplomacy, "getDiplomacy", 2));
+    JS_SetPropertyStr(ctx, world, "hasAnyRival", JS_NewCFunction(ctx, has_any_rival, "hasAnyRival", 1));
 
     uint32_t boot_c = compute_checksum_native(ctx, world);
     if (boot_c != 0xb28b3f82u) {
         printf("FAULT initial checksum %08lX\r\n", (unsigned long)boot_c);
         return 1;
     }
-    project(field_atom(ctx, world, atoms.worldTreeStage));
-    if (hash_map(current) != 0xcf282c2du) {
-        printf("FAULT initial map %08lX\r\n", (unsigned long)hash_map(current));
+    uint32_t boot_h = project_init(field_atom(ctx, world, atoms.worldTreeStage));
+    if (boot_h != 0xcf282c2du) {
+        printf("FAULT initial map %08lX\r\n", (unsigned long)boot_h);
         return 1;
     }
-    memcpy(previous, current, sizeof previous);
     for (;;) {
         uint32_t tick = field_atom(ctx, world, atoms.tick);
         if (tick <= 1 || tick % 5 == 0) {
@@ -843,9 +1034,8 @@ int main(void) {
             unsigned stage = field_atom(ctx, world, atoms.worldTreeStage);
             unsigned vitality = field_atom(ctx, world, atoms.worldTreeVitality);
             unsigned tribes = field_atom(ctx, world, atoms.activeTribeCount);
-            uint32_t full_hash = compute_checksum_native(ctx, world);
-            project(stage);
-            uint32_t map_hash = publish_map(tick, pop, year);
+            uint32_t full_hash = 0, map_hash = 0;
+            project_and_publish(ctx, world, tick, pop, year, stage, vitality, &full_hash, &map_hash);
             printf("SILICONARIUM FPGA T=%lu C=%08lX H=%08lX P=%u Y=%u A=%u S=%u V=%u\r\n",
                 (unsigned long)tick, (unsigned long)full_hash, (unsigned long)map_hash, pop, year, tribes, stage, vitality);
         }
