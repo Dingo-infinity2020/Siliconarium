@@ -374,9 +374,15 @@ static void blit_sprite_clip(uint16_t *fb, unsigned sprite_id, int ox, int oy,
     }
 }
 
+static inline unsigned hash2d(int x, int y) {
+    uint32_t h = (uint32_t)(x * 374761393u + y * 668265263u);
+    h = (h ^ (h >> 13)) * 1274126177u;
+    return (unsigned)(h ^ (h >> 16));
+}
+
 static unsigned terrain_tile_index(uint8_t t, uint8_t b, uint8_t farm_growth,
                                    int x, int y, unsigned frame) {
-    unsigned h = (unsigned)((x * 73 + y * 137) & 3);
+    unsigned h = hash2d(x, y);
     if (b == 11u) return 17u;
     if (b == 8u)  return frame ? 19u : 18u;
     if (b == 4u) {
@@ -389,7 +395,7 @@ static unsigned terrain_tile_index(uint8_t t, uint8_t b, uint8_t farm_growth,
         case 0: return frame ? 1u : 0u;
         case 1: return frame ? 3u : 2u;
         case 2: return (h & 1u) ? 5u : 4u;
-        case 3: return (h == 0u) ? 6u : (h == 1u ? 7u : (h == 2u ? 8u : 9u));
+        case 3: return 6u + (h & 3u);
         case 4: return (h & 1u) ? 11u : 10u;
         case 5: return 12u;
         default: return 6u;
@@ -647,7 +653,7 @@ static void apply_territory_overlay_tile(uint16_t *fb, const uint8_t *territory,
 static uint16_t global_cell_color(const uint8_t *terrain, const uint8_t *res, const uint8_t *amt,
                                   const uint8_t *bldg, const uint8_t *owner, const uint8_t *territory,
                                   int wx, int wy, unsigned wphase, int eclipse, int show_terr) {
-    const uint16_t *pal = eclipse ? g_pal_eclipse : g_pal565;
+    const uint16_t *pal = eclipse ? g_pal_eclipse : g_pal_tod[g_cur_tod & 3u];
     unsigned ci = (unsigned)(wy * GRID_W + wx);
     uint8_t tv = terrain[ci], rv = res[ci], bv = bldg[ci];
     uint16_t col;
@@ -773,7 +779,38 @@ static void draw_terrain_cell_to_base(uint16_t *fb, uint32_t *fb32, const uint16
         int base_row = ty * 8;
         int max_r = (base_row + 8 > HUD_Y) ? (HUD_Y - base_row) : 8;
         int bx = tx * 8;
-        // Tabletop 2.5D terrain edge transitions, wet-sand AO & directional bevels (zero extra RAM).
+        // Deterministic natural terrain micro-variants (pebbles, wildflowers, clover)
+        unsigned vh = hash2d(wx + 19, wy - 7);
+        if (tv == 2u && bv == 0u && max_r == 8) {
+            if ((vh & 7u) == 0u) {
+                int rx = 1 + (int)((vh >> 4) & 5u);
+                int ry = 1 + (int)((vh >> 7) & 5u);
+                fb[(base_row + ry) * (int)VDMA_W + bx + rx] = pal[111];
+                if (rx + 1 < 7) fb[(base_row + ry) * (int)VDMA_W + bx + rx + 1] = pal[106];
+            } else if ((vh & 7u) == 3u) {
+                int rx = 2 + (int)((vh >> 5) & 3u);
+                int ry = 2 + (int)((vh >> 8) & 3u);
+                fb[(base_row + ry) * (int)VDMA_W + bx + rx] = pal[114];
+            }
+        } else if (tv == 3u && bv == 0u && max_r == 8) {
+            unsigned vm = vh & 15u;
+            if (vm == 1u || vm == 2u) {
+                // Soft wildflower tuft
+                int rx = 1 + (int)((vh >> 5) & 5u);
+                int ry = 1 + (int)((vh >> 8) & 5u);
+                uint16_t fc = (vm == 1u) ? pal[148] : pal[134];
+                fb[(base_row + ry) * (int)VDMA_W + bx + rx] = fc;
+                if (ry + 1 < 8) fb[(base_row + ry + 1) * (int)VDMA_W + bx + rx] = pal[98];
+            } else if (vm == 5u || vm == 9u) {
+                // Sunlit grass blade cluster or mossy pebble
+                int rx = 1 + (int)((vh >> 6) & 5u);
+                int ry = 2 + (int)((vh >> 9) & 4u);
+                uint16_t mc = (vm == 5u) ? pal[102] : pal[115];
+                fb[(base_row + ry) * (int)VDMA_W + bx + rx] = mc;
+                if (rx + 1 < 7) fb[(base_row + ry) * (int)VDMA_W + bx + rx + 1] = pal[97];
+            }
+        }
+        // Tabletop 2.5D terrain edge transitions, wet-sand AO & layered alpine mountains.
         if ((tv == 2u || tv == 3u) && bv == 0u) {
             // Wet-sand / shoreline ambient-occlusion slope bordering water (softens land-sea transition)
             int w_n = (wy > 0) && (terrain[(wy - 1) * GRID_W + wx] <= 1u);
@@ -823,6 +860,29 @@ static void draw_terrain_cell_to_base(uint16_t *fb, uint32_t *fb32, const uint16
                 }
             }
         } else if (tv >= 4u && bv == 0u) {
+            // Layered alpine peaks & rocky ridges: NW sunlit slope, SE cool crevice shadow, local snow/limestone crest
+            int hi_n = (wy > 0) && (terrain[(wy - 1) * GRID_W + wx] >= 4u);
+            int hi_s = (wy + 1 < GRID_H) && (terrain[(wy + 1) * GRID_W + wx] >= 4u);
+            int hi_w = (wx > 0) && (terrain[wy * GRID_W + (wx - 1)] >= 4u);
+            int hi_e = (wx + 1 < GRID_W) && (terrain[wy * GRID_W + (wx + 1)] >= 4u);
+            int interior = (hi_n && hi_s && hi_w && hi_e);
+            unsigned mh = hash2d(wx * 3 + 5, wy * 3 + 11);
+            if (max_r == 8 && (tv >= 5u || interior || ((mh & 3u) == 0u))) {
+                // Draw subtle layered triangular ridge facet inside tile
+                int px = 2 + (int)(mh & 3u);
+                uint16_t c_sun = (tv >= 5u || (interior && ((mh & 4u) != 0u))) ? pal[119] : pal[117];
+                uint16_t c_shd = pal[113];
+                uint16_t c_crv = pal[112];
+                for (int r = 1; r <= 6; r++) {
+                    int span = (r <= 4) ? r : 4;
+                    int x_l = px - span; if (x_l < 0) x_l = 0;
+                    int x_r = px + span; if (x_r > 7) x_r = 7;
+                    uint16_t *row = fb + (base_row + r) * (int)VDMA_W + bx;
+                    for (int c = x_l; c < px; c++) row[c] = blend565_50(row[c], c_sun);
+                    if (px >= 0 && px < 8) row[px] = (r <= 2 && tv >= 5u) ? pal[143] : c_sun;
+                    for (int c = px + 1; c <= x_r; c++) row[c] = (c == x_r) ? c_crv : blend565_50(row[c], c_shd);
+                }
+            }
             // Sunlit NW highlight & cool SE cliff drop bevel on mountains/hills
             int lo_n = (wy > 0) && (terrain[(wy - 1) * GRID_W + wx] < tv);
             int lo_w = (wx > 0) && (terrain[wy * GRID_W + (wx - 1)] < tv);
@@ -885,7 +945,7 @@ static void rebuild_base_layer(
     unsigned view_mode) {
     uint16_t *fb = (uint16_t *)BASE_FB;
     uint32_t *fb32 = (uint32_t *)BASE_FB;
-    const uint16_t *pal = eclipse ? g_pal_eclipse : g_pal565;
+    const uint16_t *pal = eclipse ? g_pal_eclipse : g_pal_tod[g_cur_tod & 3u];
     int show_terr = (view_mode == 2u);
 
     for (int ty = 0; ty < 43; ty++) {
@@ -915,6 +975,7 @@ static void rebuild_base_layer(
             uint8_t r = res[ci];
             int sid = -1, flip = 0;
             unsigned tribe = owner[ci];
+            int jx = 0, jy = 0;
             if (b != 0u) {
                 sid = building_sprite_id(b, frame);
             } else if (r == 5u) {
@@ -926,7 +987,10 @@ static void rebuild_base_layer(
                 tribe = 0u;
             } else if (r == 1u && amt[ci] > 0u) {
                 sid = tree_sprite_id(species[ci], amt[ci]);
-                flip = ((wx + wy) & 1);
+                unsigned th = hash2d(wx + 3, wy + 13);
+                flip = (int)(th & 1u);
+                jx = (int)((th >> 1) % 5u) - 2; // organic ±2px horizontal jitter
+                jy = (int)((th >> 4) % 3u) - 1; // subtle ±1px vertical stagger
             } else if (r == 2u) {
                 sid = (amt[ci] > 0u) ? 16 : 17;
             } else if (r == 3u && amt[ci] > 0u) {
@@ -937,10 +1001,10 @@ static void rebuild_base_layer(
             if (sid >= 0) {
                 // Bake soft directional contact shadow under static trees/buildings/World Tree
                 if (b != 1u && b != 4u && b != 8u && b != 11u) {
-                    int sw = (r == 5u) ? 7 : ((b != 0u) ? 5 : 4);
-                    draw_contact_shadow(fb, tx * 8 + 4, oy, sw, HUD_Y, 0);
+                    int sw = (r == 5u) ? 7 : ((b != 0u) ? 5 : ((r == 1u && amt[ci] >= 10u) ? 5 : 4));
+                    draw_contact_shadow(fb, tx * 8 + 4 + jx, oy + jy, sw, HUD_Y, 0);
                 }
-                blit_sprite_clip(fb, (unsigned)sid, tx * 8 + 4, oy, tribe, flip, 0, eclipse, HUD_Y, 0);
+                blit_sprite_clip(fb, (unsigned)sid, tx * 8 + 4 + jx, oy + jy, tribe, flip, 0, eclipse, HUD_Y, 0);
             }
         }
     }
@@ -1246,19 +1310,25 @@ void vdma_render_world(
                         if (show_terr) {
                             apply_territory_overlay_tile((uint16_t *)BASE_FB, territory, tx, ty, wx, wy);
                         }
-                        int rv = res[ci], sid = -1, flip = 0;
+                        int rv = res[ci], sid = -1, flip = 0, jx = 0, jy = 0;
                         unsigned tr = owner[ci];
                         if (bv != 0u) sid = building_sprite_id(bv, frame);
-                        else if (rv == 1 && amt[ci] > 0) { sid = tree_sprite_id(species[ci], amt[ci]); flip = ((wx + wy) & 1); }
+                        else if (rv == 1 && amt[ci] > 0) {
+                            sid = tree_sprite_id(species[ci], amt[ci]);
+                            unsigned th = hash2d(wx + 3, wy + 13);
+                            flip = (int)(th & 1u);
+                            jx = (int)((th >> 1) % 3u) - 1;
+                            jy = (int)((th >> 4) % 3u) - 1;
+                        }
                         else if (rv == 2) sid = amt[ci] > 0 ? 16 : 17;
                         else if (rv == 3 && amt[ci] > 0) sid = tv == 5 ? 22 : 23;
                         else if (rv == 4) sid = 18;
                         if (sid >= 0) {
                             if (bv != 1u && bv != 4u && bv != 8u && bv != 11u) {
-                                int sw = (rv == 5) ? 7 : ((bv != 0u) ? 5 : 4);
-                                draw_contact_shadow((uint16_t *)BASE_FB, tx * 8 + 4, ty * 8 + 7, sw, HUD_Y, 0);
+                                int sw = (rv == 5) ? 7 : ((bv != 0u) ? 5 : ((rv == 1 && amt[ci] >= 10u) ? 5 : 4));
+                                draw_contact_shadow((uint16_t *)BASE_FB, tx * 8 + 4 + jx, ty * 8 + 7 + jy, sw, HUD_Y, 0);
                             }
-                            blit_sprite_clip((uint16_t *)BASE_FB, (unsigned)sid, tx * 8 + 4, ty * 8 + 7, tr, flip, 0, eclipse, HUD_Y, 0);
+                            blit_sprite_clip((uint16_t *)BASE_FB, (unsigned)sid, tx * 8 + 4 + jx, ty * 8 + 7 + jy, tr, flip, 0, eclipse, HUD_Y, 0);
                         }
                         if (sig_changed) {
                             tile_dirty_set(active_bank, ti);
@@ -1294,8 +1364,8 @@ void vdma_render_world(
             int flash = (int)((lo >> 30) & 1u);
             DirtyRect dr = { 0, 0, 0, 0 };
             draw_contact_shadow(fb, sx, sy, 4, HUD_Y, &dr);
-            // Gentle 1px walking bobbing on chibi NPCs & animals (merged inside same DirtyRect)
-            int bob = (sp <= 7u || sp == 31u || sp == 32u) ? (int)(((tick >> 2) + i) & 1u) : 0;
+            // Gentle 1px walking/swimming bobbing on chibi NPCs & animals (merged inside same DirtyRect)
+            int bob = (sp <= 15u || sp == 31u || sp == 32u) ? (int)(((tick >> ((sp >= 8u && sp <= 15u) ? 3 : 2)) + i) & 1u) : 0;
             blit_sprite_clip(fb, sp, sx, sy - bob, tribe, flip, flash, eclipse, HUD_Y, &dr);
             if (dr.x1 > dr.x0 && dr.y1 > dr.y0) {
                 if (!did_full) dcache_flush_rect(back_addr, dr.x0, dr.y0, dr.x1, dr.y1);

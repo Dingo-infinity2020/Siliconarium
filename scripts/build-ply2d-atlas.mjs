@@ -135,17 +135,20 @@ setTilePx(1, 5, 2, 165); setTilePx(1, 6, 2, 164); setTilePx(1, 2, 5, 165); setTi
 setTilePx(2, 1, 2, 173); setTilePx(2, 2, 2, 174); setTilePx(2, 5, 6, 172);
 setTilePx(3, 4, 2, 174); setTilePx(3, 5, 2, 172); setTilePx(3, 2, 5, 173); setTilePx(3, 6, 6, 167);
 setTilePx(18, 2, 3, 173); setTilePx(19, 5, 4, 174);
-// Warm sunlit sand ripple accents (4..5) using 104..111 ramp
+// Warm sunlit sand ripple accents & shells (4..5) using 104..111 ramp
 setTilePx(4, 1, 2, 108); setTilePx(4, 2, 2, 109); setTilePx(4, 5, 5, 107); setTilePx(4, 6, 5, 108);
+setTilePx(4, 6, 1, 110); setTilePx(4, 2, 6, 106);
 setTilePx(5, 2, 3, 108); setTilePx(5, 3, 3, 110); setTilePx(5, 4, 6, 107);
-// Painterly grass tufts & soft sunlit highlights (6..9) using 96..103 ramp
-setTilePx(6, 1, 5, 101); setTilePx(6, 6, 2, 98);  setTilePx(6, 5, 6, 97);
-setTilePx(7, 3, 2, 102); setTilePx(7, 2, 3, 100); setTilePx(7, 6, 5, 98);
-setTilePx(8, 2, 2, 148); setTilePx(8, 3, 2, 103); setTilePx(8, 5, 6, 100);
-setTilePx(9, 5, 3, 147); setTilePx(9, 4, 3, 102); setTilePx(9, 1, 6, 98);
-// Alpine rock striations & sunlit edges (10..11) using 112..119 ramp
-setTilePx(10, 1, 1, 118); setTilePx(10, 2, 1, 117); setTilePx(10, 5, 6, 113); setTilePx(10, 6, 6, 112);
-setTilePx(11, 2, 2, 118); setTilePx(11, 3, 1, 119); setTilePx(11, 4, 5, 113); setTilePx(11, 5, 5, 112);
+setTilePx(5, 6, 2, 111); setTilePx(5, 1, 5, 106);
+// Painterly grass tufts, clover & soft wildflowers (6..9) using 96..103 ramp
+setTilePx(6, 1, 5, 101); setTilePx(6, 6, 2, 98);  setTilePx(6, 5, 6, 97);  setTilePx(6, 2, 2, 100);
+setTilePx(7, 3, 2, 102); setTilePx(7, 2, 3, 100); setTilePx(7, 6, 5, 98);  setTilePx(7, 1, 6, 99);
+setTilePx(8, 2, 2, 148); setTilePx(8, 3, 2, 103); setTilePx(8, 5, 6, 100); setTilePx(8, 6, 4, 147);
+setTilePx(9, 5, 3, 147); setTilePx(9, 4, 3, 102); setTilePx(9, 1, 6, 98);  setTilePx(9, 2, 1, 134);
+// Alpine rock striations, facets & sunlit limestone ridges (10..12) using 112..119 ramp
+setTilePx(10, 1, 1, 118); setTilePx(10, 2, 1, 117); setTilePx(10, 1, 2, 116); setTilePx(10, 5, 6, 113); setTilePx(10, 6, 6, 112); setTilePx(10, 6, 5, 113);
+setTilePx(11, 2, 2, 118); setTilePx(11, 3, 1, 119); setTilePx(11, 4, 2, 116); setTilePx(11, 4, 5, 113); setTilePx(11, 5, 5, 112); setTilePx(11, 1, 6, 114);
+setTilePx(12, 2, 1, 119); setTilePx(12, 3, 1, 119); setTilePx(12, 4, 2, 118); setTilePx(12, 5, 5, 114); setTilePx(12, 6, 6, 112); setTilePx(12, 1, 4, 117);
 // Subtle furrow gradients on farm tiles (14..16)
 setTilePx(14, 1, 2, 121); setTilePx(14, 2, 2, 122); setTilePx(14, 5, 5, 121);
 setTilePx(15, 3, 2, 101); setTilePx(15, 4, 5, 100);
@@ -327,20 +330,116 @@ const CHIBI_SPRITES = {
   ], CHIBI_LEGEND),
 };
 
+// V5 Refined Animals (larger silhouettes, 1px ink outline, clear species features & shading)
+const ANIMAL_LEGEND = {
+  'K': 0,   // 1px dark ink outline / eye / nose
+  'W': 142, // warm cream belly / tail tip / cheek
+  'F': 125, // warm russet / golden-brown fur
+  'f': 122, // shaded warm fur
+  'B': 120, // deep chestnut ear / hoof / tail
+  'A': 139, // pale antler / horn
+  'R': 24,  // bright crimson collar
+  'G': 117, // light alpine wolf silver-grey fur
+  'g': 114, // mid slate-grey wolf fur
+  's': 112, // dark wolf dorsal stripe
+  'E': 149, // warm amber eye highlight
+  'C': 171, // bright turquoise fish dorsal
+  'c': 168, // ocean-blue fish body
+  'Y': 148, // golden reef fin / shimmer
+};
+
+const ANIMAL_SPRITES = {
+  8: parseSpriteAscii([ // dog0 (8x7 cheerful hound)
+    '.K...KK.',
+    'KBK.KFFK',
+    'KFFKWFKK',
+    '.KRRRRK.',
+    '.KFFFFK.',
+    '.Kf..fK.',
+    '.KK..KK.',
+  ], ANIMAL_LEGEND),
+  9: parseSpriteAscii([ // dog1 (8x7 wagging tail step)
+    'K....KK.',
+    'KBK.KFFK',
+    'KFFKWFKK',
+    '.KRRRRK.',
+    '.KFFFFK.',
+    '..KffK..',
+    '..KKKK..',
+  ], ANIMAL_LEGEND),
+  10: parseSpriteAscii([ // deer0 (9x9 graceful stag w/ antlers)
+    'A.K...K.A',
+    '.AK...KA.',
+    '..KFFFK..',
+    '..KFKWK..',
+    'KFFFFFFWK',
+    'KFFFFFFfK',
+    '.KB..BK..',
+    '.KB..BK..',
+    '.KK..KK..',
+  ], ANIMAL_LEGEND),
+  11: parseSpriteAscii([ // deer1 (9x9 striding stag)
+    'A.K...K.A',
+    '.AK...KA.',
+    '..KFFFK..',
+    '..KFKWK..',
+    'KFFFFFFWK',
+    'KFFFFFFfK',
+    '..KB.BK..',
+    '.KB...BK.',
+    '.KK...KK.',
+  ], ANIMAL_LEGEND),
+  12: parseSpriteAscii([ // wolf0 (9x7 alpine wolf w/ amber eye)
+    '.K...K.K.',
+    'KssKKGGK.',
+    'KggKGEWK.',
+    '.KggggggK',
+    '.KggGGggK',
+    '.Ks...sK.',
+    '.KK...KK.',
+  ], ANIMAL_LEGEND),
+  13: parseSpriteAscii([ // wolf1 (9x7 stalking stride)
+    'K....K.K.',
+    'KssKKGGK.',
+    'KggKGEWK.',
+    '.KggggggK',
+    '.KggGGggK',
+    '..KssK...',
+    '..KKKK...',
+  ], ANIMAL_LEGEND),
+  14: parseSpriteAscii([ // fish0 (8x6 bright reef fish)
+    '..KYYK..',
+    '.KCCCCK.',
+    'KYCCKCYK',
+    'KYccWWcK',
+    '.KccccK.',
+    '..KKKK..',
+  ], ANIMAL_LEGEND),
+  15: parseSpriteAscii([ // fish1 (8x6 tail swish)
+    '..KYYK..',
+    '.KCCCCK.',
+    '.KCCKCYK',
+    'KYccWWcK',
+    'KYccccK.',
+    '..KKKK..',
+  ], ANIMAL_LEGEND),
+};
+
+// V5 Natural Tree Proportions (larger & fuller than V4 while keeping 8x10 chibi NPCs crisp)
 const TREE_RESIZE = {
-  19: [6, 7],   // treeSapling
-  42: [5, 6],   // treeSaplingMaple
-  43: [5, 6],   // treeSaplingBlossom
-  44: [5, 6],   // treeSaplingPine
-  20: [7, 10],  // treeOak
-  21: [7, 10],  // treePine
-  45: [7, 10],  // treeMaple
-  46: [7, 10],  // treeBlossom
-  47: [7, 10],  // treeShedding
-  48: [9, 12],  // treeOakAncient
-  49: [9, 12],  // treePineAncient
-  50: [9, 12],  // treeMapleAncient
-  51: [9, 12],  // treeBlossomAncient
+  19: [7, 9],    // treeSapling
+  42: [6, 8],    // treeSaplingMaple
+  43: [6, 8],    // treeSaplingBlossom
+  44: [6, 8],    // treeSaplingPine
+  20: [9, 12],   // treeOak
+  21: [9, 13],   // treePine
+  45: [10, 13],  // treeMaple
+  46: [9, 12],   // treeBlossom
+  47: [9, 12],   // treeShedding
+  48: [11, 15],  // treeOakAncient
+  49: [11, 16],  // treePineAncient
+  50: [12, 15],  // treeMapleAncient
+  51: [11, 15],  // treeBlossomAncient
 };
 
 const BUILDING_IDS = new Set([24, 25, 26, 27, 28, 29, 30, 33, 34, 35, 36, 37, 55, 56, 57, 58, 59]);
@@ -359,6 +458,10 @@ for (const s of spriteMeta) {
     const ch = CHIBI_SPRITES[s.index];
     w = ch.w; h = ch.h; ax = Math.floor(w / 2); ay = h - 1;
     pix = ch.pixels.slice();
+  } else if (s.index in ANIMAL_SPRITES) {
+    const an = ANIMAL_SPRITES[s.index];
+    w = an.w; h = an.h; ax = Math.floor(w / 2); ay = h - 1;
+    pix = an.pixels.slice();
   } else if (s.index in TREE_RESIZE) {
     const [dw, dh] = TREE_RESIZE[s.index];
     pix = downsampleSprite(pix, w, h, dw, dh, true);
