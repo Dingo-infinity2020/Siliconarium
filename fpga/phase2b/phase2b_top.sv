@@ -77,7 +77,7 @@ module phase2b_top (
         .vdma_vblank_tog(vdma_vblank_tog), .vdma_rd_addr(vdma_rd_addr), .vdma_rd_data(vdma_rd_data)
     );
 
-    phase0_top #(.STATIC_WORLD(1), .DYNAMIC_WORLD(1), .AUTONOMOUS_WORLD(1)) console (
+    phase0_top #(.STATIC_WORLD(1), .DYNAMIC_WORLD(1), .AUTONOMOUS_WORLD(1), .VDMA_ONLY(1)) console (
         .sys_clk_50m(sys_clk_50m), .sys_rst_n(sys_rst_n), .key(key), .led(console_led),
         .seg_dig(seg_dig), .seg_sel(seg_sel), .hdmi_clk_p(hdmi_clk_p), .hdmi_clk_n(hdmi_clk_n),
         .hdmi_d_p(hdmi_d_p), .hdmi_d_n(hdmi_d_n), .hdmi_out_en(hdmi_out_en),

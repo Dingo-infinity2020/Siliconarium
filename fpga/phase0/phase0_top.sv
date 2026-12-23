@@ -2,7 +2,8 @@
 module phase0_top #(
     parameter bit STATIC_WORLD = 0,
     parameter bit DYNAMIC_WORLD = 0,
-    parameter bit AUTONOMOUS_WORLD = 0
+    parameter bit AUTONOMOUS_WORLD = 0,
+    parameter bit VDMA_ONLY = 0
 ) (
     input  wire       sys_clk_50m,
     input  wire       sys_rst_n,
@@ -162,7 +163,7 @@ module phase0_top #(
             seg_dig = 8'hff;
     end
 
-    hdmi_720p #(.STATIC_WORLD(STATIC_WORLD),.DYNAMIC_WORLD(DYNAMIC_WORLD),.AUTONOMOUS_WORLD(AUTONOMOUS_WORLD)) video (
+    hdmi_720p #(.STATIC_WORLD(STATIC_WORLD),.DYNAMIC_WORLD(DYNAMIC_WORLD),.AUTONOMOUS_WORLD(AUTONOMOUS_WORLD),.VDMA_ONLY(VDMA_ONLY)) video (
         .sys_clk(sys_clk_50m), .reset(reset), .view_key_n(key_stable[3]), .key_buttons_n(key_stable[2:0]), .uart_rx(uart_rxd),
         .ext_tx_req(ext_tx_req), .ext_tx_data(ext_tx_data), .ext_tx_ack(ext_tx_ack),
         .map_status(map_status), .map_tick(map_tick), .map_hash(map_hash), .repro_locked_out(repro_locked_pixel), .ready(hdmi_out_en),

@@ -3285,14 +3285,15 @@ static void project_and_publish(
         chk_h = (chk_h ^ (vitality | (tree_stage << 11) | (wt_w << 15))) * 16777619u;
     }
 
-    send_delta(count, tick, population, year, map_h);
+    // VDMA_ONLY mode: skip legacy RTL BRAM delta upload (keeping exact checksum & map hash).
+    (void)count;
     *out_full_hash = chk_h;
     *out_map_hash = map_h;
 }
 
 int main(void) {
     board_init(); setvbuf(stdout, NULL, _IONBF, 0);
-    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M2_HUD_FAST\r\n");
+    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M3_PLY2D\r\n");
     JSRuntime *runtime = JS_NewRuntime();
     if (!runtime) { printf("FAULT runtime allocation\r\n"); return 1; }
     JS_SetMemoryLimit(runtime, 96 * 1024 * 1024); JS_SetMaxStackSize(runtime, 512 * 1024);
@@ -3370,7 +3371,7 @@ int main(void) {
         if (need_log) {
             project_and_publish(ctx, world, tick, pop, year, stage, vitality, 1, &full_hash, &map_hash);
         }
-        send_visual_frame(ctx, world, tick, need_log);
+        send_visual_frame(ctx, world, tick, 0);
         if (g_m2_active) {
             vdma_render_world(
                 live.terrain, live.resource, live.amount, live.species,

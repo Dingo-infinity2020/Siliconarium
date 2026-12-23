@@ -389,7 +389,7 @@ static void draw_hud_bar(uint16_t *fb, uint32_t tick, unsigned pop, unsigned yea
     char line1[97];
     char line2[97];
     snprintf(line1, sizeof(line1),
-        "SILICONARIUM | CRESCENT BAY | M2 ATLAS | CAM:%-5s | SPD:%-5s %s",
+        "SILICONARIUM | CRESCENT BAY | M3 PLY2D | CAM:%-5s | SPD:%-5s %s",
         auto_cam ? "AUTO" : "FIXED",
         spd_names[speed_idx < 5u ? speed_idx : 0u],
         repro_locked ? "[LOCK]" : "");
@@ -436,11 +436,13 @@ void vdma_render_world(
     if (g_vdma_frames == 0u) g_vdma_vsync_start = (st >> 16) & 0xffffu;
 
     int need_rebuild = !g_base_valid || (cam_x != g_base_cam_x) || (cam_y != g_base_cam_y) ||
-                       (eclipse != g_base_eclipse) || (tree_stage != g_base_tree_stage) ||
-                       (frame != g_base_frame);
+                       (eclipse != g_base_eclipse) || (tree_stage != g_base_tree_stage);
+    int water_flipped = (g_base_valid && frame != g_base_frame);
     if (need_rebuild) {
         rebuild_base_layer(terrain, res, amt, species, bldg, owner, farm_growth,
                            cam_x, cam_y, tree_stage, frame, eclipse);
+    } else if (water_flipped) {
+        g_base_frame = frame;
     }
 
     int did_full = g_bank_dirty_full[back_bank];
@@ -456,23 +458,26 @@ void vdma_render_world(
             copy_rect_from_base(fb, base_fb, r->x0, r->y0, r->x1, r->y1);
             dcache_flush_rect(back_addr, r->x0, r->y0, r->x1, r->y1);
         }
-        // 2. Patch any changed static terrain/building/resource tile directly into base_fb + both banks.
+        // 2. Patch any changed static tile OR animated water/moat tile (when water_flipped)
         for (int ty = 0; ty < 43; ty++) {
             int wy = cam_y + ty;
             for (int tx = 0; tx < 80; tx++) {
                 int wx = cam_x + tx;
                 unsigned ci = (unsigned)(wy * GRID_W + wx);
-                uint16_t sig = cell_sig(terrain[ci], res[ci], amt[ci], bldg[ci], owner[ci], farm_growth[ci]);
-                if (sig != g_tile_sig[ty * 80 + tx]) {
+                uint8_t tv = terrain[ci], bv = bldg[ci];
+                uint16_t sig = cell_sig(tv, res[ci], amt[ci], bv, owner[ci], farm_growth[ci]);
+                int sig_changed = (sig != g_tile_sig[ty * 80 + tx]);
+                int is_water = (tv == 0u || tv == 1u || bv == 8u);
+                if (sig_changed || (water_flipped && is_water)) {
                     g_tile_sig[ty * 80 + tx] = sig;
-                    unsigned tidx = terrain_tile_index(terrain[ci], bldg[ci], farm_growth[ci], wx, wy, frame);
+                    unsigned tidx = terrain_tile_index(tv, bv, farm_growth[ci], wx, wy, frame);
                     draw_tile_to_fb((uint32_t *)BASE_FB, pal, tx, ty, tidx);
-                    int bld = bldg[ci], rv = res[ci], sid = -1, flip = 0;
+                    int rv = res[ci], sid = -1, flip = 0;
                     unsigned tr = owner[ci];
-                    if (bld != 0) sid = building_sprite_id((uint8_t)bld, frame);
+                    if (bv != 0u) sid = building_sprite_id(bv, frame);
                     else if (rv == 1 && amt[ci] > 0) { sid = tree_sprite_id(species[ci], amt[ci]); flip = ((wx + wy) & 1); }
                     else if (rv == 2) sid = amt[ci] > 0 ? 16 : 17;
-                    else if (rv == 3 && amt[ci] > 0) sid = terrain[ci] == 5 ? 22 : 23;
+                    else if (rv == 3 && amt[ci] > 0) sid = tv == 5 ? 22 : 23;
                     else if (rv == 4) sid = 18;
                     if (sid >= 0) {
                         blit_sprite_clip((uint16_t *)BASE_FB, (unsigned)sid, tx * 8 + 4, ty * 8 + 7, tr, flip, 0, eclipse, HUD_Y, 0);
@@ -480,7 +485,7 @@ void vdma_render_world(
                     int rx0 = tx * 8, ry0 = ty * 8;
                     copy_rect_from_base(fb, base_fb, rx0, ry0, rx0 + 8, ry0 + 8);
                     dcache_flush_rect(back_addr, rx0, ry0, rx0 + 8, ry0 + 8);
-                    g_bank_dirty_full[active_bank] = 1;
+                    if (sig_changed) g_bank_dirty_full[active_bank] = 1;
                 }
             }
         }

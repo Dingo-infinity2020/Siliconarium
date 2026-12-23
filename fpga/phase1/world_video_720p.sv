@@ -1,7 +1,8 @@
 `timescale 1ns/1ps
 module world_video_720p #(
     parameter bit DYNAMIC_WORLD = 0,
-    parameter bit AUTONOMOUS_WORLD = 0
+    parameter bit AUTONOMOUS_WORLD = 0,
+    parameter bit VDMA_ONLY = 0
 ) (
     input  logic        clk,
     input  logic        reset,
@@ -89,18 +90,25 @@ module world_video_720p #(
     wire [47:0] ent_read_data;
     wire [23:0] part_read_data;
 
-    world_line_renderer #(.DYNAMIC_WORLD(DYNAMIC_WORLD)) renderer (
-        .clk(clk), .reset(reset), .start(render_start), .row(target_row), .view_mode(active_view),
-        .busy(render_busy), .done(render_done), .write_valid(write_valid),
-        .write_x(write_x), .write_color(write_color), .map_write_valid(map_write_valid),
-        .map_write_addr(map_write_addr), .map_write_data(map_write_data),
-        .map_check_read(map_check_read), .map_check_addr(map_check_addr), .map_check_data(map_check_data),
-        .sprite_budget_cut(sprite_budget_cut),
-        .cam_x(active_cam_x), .cam_y(active_cam_y), .anim_tick(active_tick_lo16),
-        .ent_count(active_ent_count), .part_count(active_part_count),
-        .ent_read_addr(ent_read_addr), .ent_read_data(ent_read_data),
-        .part_read_addr(part_read_addr), .part_read_data(part_read_data)
-    );
+    if (!VDMA_ONLY) begin : legacy_ppu
+        world_line_renderer #(.DYNAMIC_WORLD(DYNAMIC_WORLD)) renderer (
+            .clk(clk), .reset(reset), .start(render_start), .row(target_row), .view_mode(active_view),
+            .busy(render_busy), .done(render_done), .write_valid(write_valid),
+            .write_x(write_x), .write_color(write_color), .map_write_valid(map_write_valid),
+            .map_write_addr(map_write_addr), .map_write_data(map_write_data),
+            .map_check_read(map_check_read), .map_check_addr(map_check_addr), .map_check_data(map_check_data),
+            .sprite_budget_cut(sprite_budget_cut),
+            .cam_x(active_cam_x), .cam_y(active_cam_y), .anim_tick(active_tick_lo16),
+            .ent_count(active_ent_count), .part_count(active_part_count),
+            .ent_read_addr(ent_read_addr), .ent_read_data(ent_read_data),
+            .part_read_addr(part_read_addr), .part_read_data(part_read_data)
+        );
+    end else begin : vdma_only_ppu_stub
+        assign render_busy=0; assign render_done=0; assign write_valid=0;
+        assign write_x=0; assign write_color=0; assign map_check_read=0;
+        assign map_check_addr=0; assign sprite_budget_cut=0;
+        assign ent_read_addr=0; assign part_read_addr=0;
+    end
 
     function automatic logic [7:0] hex_nibble(input logic [3:0] nibble);
         return nibble<10 ? 8'd48+nibble : 8'd55+nibble;
@@ -111,7 +119,22 @@ module world_video_720p #(
         return encoded;
     endfunction
 
-    if (DYNAMIC_WORLD) begin : live_transport
+    if (VDMA_ONLY) begin : vdma_only_transport
+        assign ext_tx_ack=ext_tx_req;
+        assign ext_packet_pending=0; assign ext_updater_busy=0; assign ext_vis_pending=0;
+        assign map_write_valid=0; assign map_write_addr=0; assign map_write_data=0;
+        assign world_tick=0; assign world_hash=0; assign world_display_bcd=24'h050000;
+        assign world_display_toggle=0; assign transport_error=0; assign lfsr_verified=1;
+        assign active_cam_x=0; assign active_cam_y=0; assign active_vis_flags=0;
+        assign active_lightning_zone=0; assign active_tick_lo16=0;
+        assign active_ent_count=0; assign active_part_count=0;
+        assign ent_read_data=0; assign part_read_data=0;
+        assign world_uart_tx=1'b1;
+        assign map_status={k3_cnt,k2_cnt,k1_cnt,1'b0,1'b0,1'b0,1'b0,1'b1,underrun,active_view,1'b0};
+        assign map_tick=32'd0;
+        assign map_hash=32'd0;
+        assign repro_locked_out=1'b0;
+    end else if (DYNAMIC_WORLD) begin : live_transport
         phase2_world_uart world_update (
             .clk(clk),.reset(reset),.rx(uart_rx),.vblank_start(x==0 && y==720),
             .ext_tx_req(ext_tx_req),.ext_tx_data(ext_tx_data),.ext_tx_ack(ext_tx_ack),
@@ -165,10 +188,14 @@ module world_video_720p #(
     wire row_ready = scan_bank ? bank_valid[1] && row1==scan_row : bank_valid[0] && row0==scan_row;
     assign vdma_rd_addr = scan_row[0] ? (10'd320 + {1'b0, scan_x[9:1]}) : {1'b0, scan_x[9:1]};
     logic [4:0] read0, read1;
-    always_ff @(posedge clk) begin
-        if (write_valid && !reset && !write_bank) bank0[write_x]<=write_color;
-        if (write_valid && !reset && write_bank) bank1[write_x]<=write_color;
-        if (active) begin read0<=bank0[scan_x]; read1<=bank1[scan_x]; end
+    if (!VDMA_ONLY) begin : legacy_linebuf
+        always_ff @(posedge clk) begin
+            if (write_valid && !reset && !write_bank) bank0[write_x]<=write_color;
+            if (write_valid && !reset && write_bank) bank1[write_x]<=write_color;
+            if (active) begin read0<=bank0[scan_x]; read1<=bank1[scan_x]; end
+        end
+    end else begin : no_legacy_linebuf
+        always_comb begin read0=5'd0; read1=5'd0; end
     end
 
     always_ff @(posedge clk) begin

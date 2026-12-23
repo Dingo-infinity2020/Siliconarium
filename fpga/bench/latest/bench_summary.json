@@ -1,19 +1,19 @@
 {
     "status":  "PASS",
-    "timestampUtc":  "2026-12-23T11:05:54.8413516Z",
+    "timestampUtc":  "2026-12-23T11:20:33.7946852Z",
     "gitBranch":  "main",
-    "gitCommit":  "daae9ac",
+    "gitCommit":  "91431b3",
     "mode":  "program",
-    "firmwareTag":  "P2B_M2_HUD_FAST",
-    "elfSize":  "1656636\t   1612\t 142872\t1801120\t 1b7ba0\tsiliconarium.elf",
+    "firmwareTag":  "P2B_M3_PLY2D",
+    "elfSize":  "1656444\t   1612\t 142872\t1800928\t 1b7ae0\tsiliconarium.elf",
     "port":  "COM3",
     "targetTick":  600,
     "lastTickReached":  600,
-    "totalWallSeconds":  65.01,
-    "simElapsedSeconds":  32.53,
-    "bootMs":  3560.6,
-    "overallTicksPerSec":  18.44,
-    "pureSimTicksPerSec":  29.78,
+    "totalWallSeconds":  62.04,
+    "simElapsedSeconds":  29.81,
+    "bootMs":  3559,
+    "overallTicksPerSec":  20.13,
+    "pureSimTicksPerSec":  33.04,
     "matchedReferenceCount":  121,
     "goldenPassedCount":  4,
     "retryCount":  0,
@@ -21,75 +21,75 @@
     "profiling":  {
                       "stepAll":  {
                                       "count":  600,
-                                      "avgMs":  33.59,
-                                      "p50Ms":  28.22,
-                                      "p95Ms":  93.55,
-                                      "maxMs":  113.85,
-                                      "totalSec":  20.15
+                                      "avgMs":  30.27,
+                                      "p50Ms":  28.57,
+                                      "p95Ms":  50.42,
+                                      "maxMs":  114.28,
+                                      "totalSec":  18.16
                                   },
                       "stepNormal":  {
                                          "count":  360,
-                                         "avgMs":  29.21,
-                                         "p50Ms":  23.73,
-                                         "p95Ms":  96.73,
-                                         "maxMs":  104.15,
-                                         "totalSec":  10.52
+                                         "avgMs":  24.65,
+                                         "p50Ms":  24.12,
+                                         "p95Ms":  37.88,
+                                         "maxMs":  41.56,
+                                         "totalSec":  8.88
                                      },
                       "stepBuildings":  {
                                             "count":  85,
-                                            "avgMs":  41.39,
-                                            "p50Ms":  36.95,
-                                            "p95Ms":  59.98,
-                                            "maxMs":  113.57,
-                                            "totalSec":  3.52
+                                            "avgMs":  38.18,
+                                            "p50Ms":  36.8,
+                                            "p95Ms":  53.77,
+                                            "maxMs":  59.68,
+                                            "totalSec":  3.25
                                         },
                       "stepPheromone":  {
                                             "count":  100,
-                                            "avgMs":  44.12,
-                                            "p50Ms":  44.76,
-                                            "p95Ms":  61.26,
-                                            "maxMs":  113.85,
-                                            "totalSec":  4.41
+                                            "avgMs":  43.48,
+                                            "p50Ms":  44.42,
+                                            "p95Ms":  59.68,
+                                            "maxMs":  114.28,
+                                            "totalSec":  4.35
                                         },
                       "stepTerritory":  {
                                             "count":  75,
-                                            "avgMs":  38.85,
-                                            "p50Ms":  38.17,
-                                            "p95Ms":  57.42,
-                                            "maxMs":  68.53,
-                                            "totalSec":  2.91
+                                            "avgMs":  39.22,
+                                            "p50Ms":  39.12,
+                                            "p95Ms":  58.11,
+                                            "maxMs":  69.29,
+                                            "totalSec":  2.94
                                         },
                       "stepFire":  {
                                        "count":  60,
-                                       "avgMs":  44.86,
-                                       "p50Ms":  45.04,
-                                       "p95Ms":  61.26,
-                                       "maxMs":  68.53,
-                                       "totalSec":  2.69
+                                       "avgMs":  43.39,
+                                       "p50Ms":  43.39,
+                                       "p95Ms":  58.11,
+                                       "maxMs":  69.29,
+                                       "totalSec":  2.6
                                    },
                       "stepRegrow":  {
                                          "count":  30,
-                                         "avgMs":  45.92,
-                                         "p50Ms":  46.4,
-                                         "p95Ms":  61.26,
-                                         "maxMs":  68.53,
-                                         "totalSec":  1.38
+                                         "avgMs":  45.55,
+                                         "p50Ms":  43.03,
+                                         "p95Ms":  61.13,
+                                         "maxMs":  69.29,
+                                         "totalSec":  1.37
                                      },
                       "stepWorldTree":  {
                                             "count":  25,
-                                            "avgMs":  48.43,
-                                            "p50Ms":  46.99,
-                                            "p95Ms":  62.71,
-                                            "maxMs":  68.53,
-                                            "totalSec":  1.21
+                                            "avgMs":  48.6,
+                                            "p50Ms":  47.53,
+                                            "p95Ms":  62.46,
+                                            "maxMs":  69.29,
+                                            "totalSec":  1.22
                                         },
                       "publishAndAck":  {
                                             "count":  121,
-                                            "avgMs":  102.27,
-                                            "p50Ms":  97.56,
-                                            "p95Ms":  162.98,
-                                            "maxMs":  176.24,
-                                            "totalSec":  12.38
+                                            "avgMs":  96.24,
+                                            "p50Ms":  92.17,
+                                            "p95Ms":  105.5,
+                                            "maxMs":  114.02,
+                                            "totalSec":  11.65
                                         }
                   },
     "goldenCheckpoints":  [
@@ -114,7 +114,7 @@
                                   "tribes":  5,
                                   "worldTreeStage":  0,
                                   "worldTreeVitality":  103,
-                                  "elapsedSeconds":  3.03,
+                                  "elapsedSeconds":  2.77,
                                   "golden":  true
                               },
                               {
@@ -126,7 +126,7 @@
                                   "tribes":  5,
                                   "worldTreeStage":  0,
                                   "worldTreeVitality":  148,
-                                  "elapsedSeconds":  12.48,
+                                  "elapsedSeconds":  11.38,
                                   "golden":  true
                               },
                               {
@@ -138,26 +138,26 @@
                                   "tribes":  5,
                                   "worldTreeStage":  1,
                                   "worldTreeVitality":  267,
-                                  "elapsedSeconds":  32.53,
+                                  "elapsedSeconds":  29.81,
                                   "golden":  true
                               }
                           ],
     "vivadoReports":  {
-                          "wnsNs":  0.529,
+                          "wnsNs":  0.779,
                           "tnsNs":  0,
-                          "whsNs":  0.035,
+                          "whsNs":  0.03,
                           "thsNs":  0,
-                          "lutsUsed":  14625,
+                          "lutsUsed":  12514,
                           "lutsTotal":  20800,
-                          "lutsPct":  70.31,
-                          "regsUsed":  13785,
+                          "lutsPct":  60.16,
+                          "regsUsed":  12482,
                           "regsTotal":  41600,
-                          "regsPct":  33.14,
-                          "bramUsed":  47,
+                          "regsPct":  30,
+                          "bramUsed":  13,
                           "bramTotal":  50,
-                          "bramPct":  94,
-                          "dspsUsed":  9,
+                          "bramPct":  26,
+                          "dspsUsed":  4,
                           "dspsTotal":  90,
-                          "dspsPct":  10
+                          "dspsPct":  4.44
                       }
 }

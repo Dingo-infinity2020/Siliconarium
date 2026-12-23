@@ -40,6 +40,42 @@ function crc32(buf) {
 const palette565 = readHexMem('palette32_rgb565.mem');
 const tilePixels = readHexMem('tiles8x8.mem');
 const spritePixels = readHexMem('sprites25d.mem');
+
+// M3 ply2d-style warm sunlit tabletop terrarium palette refinement (RGB565)
+// Keeps all 32 CLUT indices 1:1 with src/render/palette.ts while enriching
+// ocean depth, sunlit meadow warmth, cliff contrast, and timber saturation.
+function rgbTo565(r, g, b) {
+  return ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3);
+}
+const PLY2D_PALETTE_OVERRIDE = {
+  0:  rgbTo565(18, 15, 22),   // ink_shadow: slightly cooler deep slate
+  1:  rgbTo565(22, 52, 88),   // deep_water: richer abyssal blue
+  2:  rgbTo565(36, 82, 128),  // mid_water: luminous wave crest
+  3:  rgbTo565(52, 132, 168), // shallow_water: vibrant coastal teal
+  4:  rgbTo565(142, 222, 236),// water_foam: crisp seafoam sparkle
+  5:  rgbTo565(240, 212, 148),// sand_light: warm golden beach
+  6:  rgbTo565(212, 172, 108),// sand_mid: sunlit dune
+  10: rgbTo565(82, 152, 68),  // grass_base: lush emerald meadow
+  11: rgbTo565(132, 194, 86), // grass_light: warm sunbeam tuft
+  12: rgbTo565(50, 114, 52),  // grass_deep: deep canopy midtone
+  13: rgbTo565(28, 72, 42),   // forest_dark: cool shaded undergrowth
+  14: rgbTo565(168, 224, 98), // canopy_sun: golden-green crown highlight
+  17: rgbTo565(104, 116, 128),// rock_base: crisp alpine slate
+  18: rgbTo565(172, 186, 200),// rock_light: bright sunlit ridge
+};
+for (const [idx, val] of Object.entries(PLY2D_PALETTE_OVERRIDE)) {
+  palette565[Number(idx)] = val;
+}
+
+// Enhance water tiles (0..3) and moat tiles (18..19) with subtle layered ply2d shimmer
+function setTilePx(tidx, x, y, c) { tilePixels[tidx * 64 + y * 8 + x] = c; }
+setTilePx(0, 2, 2, 2); setTilePx(0, 3, 2, 2); setTilePx(0, 5, 6, 2);
+setTilePx(1, 5, 2, 2); setTilePx(1, 6, 2, 2); setTilePx(1, 2, 5, 2); setTilePx(1, 3, 5, 4);
+setTilePx(2, 1, 2, 4); setTilePx(2, 2, 2, 4); setTilePx(2, 5, 6, 4);
+setTilePx(3, 4, 2, 4); setTilePx(3, 5, 2, 4); setTilePx(3, 2, 5, 4); setTilePx(3, 6, 6, 2);
+setTilePx(18, 2, 3, 4); setTilePx(19, 5, 4, 4);
+// Subtle sunlit dew highlights on grass variants (7..9)
+setTilePx(7, 3, 2, 14); setTilePx(8, 2, 2, 31); setTilePx(9, 5, 3, 30);
 const tileMeta = JSON.parse(readFileSync(join(romDir, 'tiles8x8_meta.json'), 'utf8'));
 const spriteMeta = JSON.parse(readFileSync(join(romDir, 'sprites25d_meta.json'), 'utf8'))
   .sort((a, b) => a.index - b.index);

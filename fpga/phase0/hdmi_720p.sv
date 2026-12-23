@@ -2,7 +2,8 @@
 module hdmi_720p #(
     parameter bit STATIC_WORLD = 0,
     parameter bit DYNAMIC_WORLD = 0,
-    parameter bit AUTONOMOUS_WORLD = 0
+    parameter bit AUTONOMOUS_WORLD = 0,
+    parameter bit VDMA_ONLY = 0
 ) (
     input  logic       sys_clk,
     input  logic       reset,
@@ -84,7 +85,7 @@ module hdmi_720p #(
         (* ASYNC_REG = "TRUE" *) logic [1:0] world_reset_sync = 2'b11;
         always_ff @(posedge pixel_clk)
             world_reset_sync <= {world_reset_sync[0],video_reset};
-        world_video_720p #(.DYNAMIC_WORLD(DYNAMIC_WORLD),.AUTONOMOUS_WORLD(AUTONOMOUS_WORLD)) world_image (
+        world_video_720p #(.DYNAMIC_WORLD(DYNAMIC_WORLD),.AUTONOMOUS_WORLD(AUTONOMOUS_WORLD),.VDMA_ONLY(VDMA_ONLY)) world_image (
             .clk(pixel_clk), .reset(world_reset_sync[1]), .view_key_n(view_key_n), .key_buttons_n(key_buttons_n), .uart_rx(uart_rx),
             .ext_tx_req(ext_tx_req), .ext_tx_data(ext_tx_data), .ext_tx_ack(ext_tx_ack),
             .map_status(map_status), .map_tick(map_tick), .map_hash(map_hash), .repro_locked_out(repro_locked_out), .rgb(rgb),
