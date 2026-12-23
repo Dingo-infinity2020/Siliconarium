@@ -1,0 +1,6 @@
+=== SILICONARIUM AX7035B BENCH HIGHLIGHTS (FAIL) ===
+Commit= Mode=firmware FW=UNKNOWN Tick=-1/600 SimSec=0 OverallTPS=0 PureSimTPS=0 Retries=0
+
+--- Key Events ---
+
+--- Last UART Lines ---

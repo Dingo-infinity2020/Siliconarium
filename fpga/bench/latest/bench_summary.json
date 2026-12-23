@@ -1,0 +1,116 @@
+{
+    "status":  "FAIL",
+    "timestampUtc":  "2026-12-23T03:35:28.1969171Z",
+    "gitBranch":  "main",
+    "gitCommit":  "",
+    "mode":  "firmware",
+    "firmwareTag":  "UNKNOWN",
+    "elfSize":  "",
+    "port":  "COM3",
+    "targetTick":  600,
+    "lastTickReached":  -1,
+    "totalWallSeconds":  2.3,
+    "simElapsedSeconds":  0,
+    "bootMs":  null,
+    "overallTicksPerSec":  0,
+    "pureSimTicksPerSec":  0,
+    "matchedReferenceCount":  0,
+    "goldenPassedCount":  0,
+    "retryCount":  0,
+    "error":  "git pull --ff-only failed",
+    "profiling":  {
+                      "stepAll":  {
+                                      "count":  0,
+                                      "avgMs":  0,
+                                      "p50Ms":  0,
+                                      "p95Ms":  0,
+                                      "maxMs":  0,
+                                      "totalSec":  0
+                                  },
+                      "stepNormal":  {
+                                         "count":  0,
+                                         "avgMs":  0,
+                                         "p50Ms":  0,
+                                         "p95Ms":  0,
+                                         "maxMs":  0,
+                                         "totalSec":  0
+                                     },
+                      "stepBuildings":  {
+                                            "count":  0,
+                                            "avgMs":  0,
+                                            "p50Ms":  0,
+                                            "p95Ms":  0,
+                                            "maxMs":  0,
+                                            "totalSec":  0
+                                        },
+                      "stepPheromone":  {
+                                            "count":  0,
+                                            "avgMs":  0,
+                                            "p50Ms":  0,
+                                            "p95Ms":  0,
+                                            "maxMs":  0,
+                                            "totalSec":  0
+                                        },
+                      "stepTerritory":  {
+                                            "count":  0,
+                                            "avgMs":  0,
+                                            "p50Ms":  0,
+                                            "p95Ms":  0,
+                                            "maxMs":  0,
+                                            "totalSec":  0
+                                        },
+                      "stepFire":  {
+                                       "count":  0,
+                                       "avgMs":  0,
+                                       "p50Ms":  0,
+                                       "p95Ms":  0,
+                                       "maxMs":  0,
+                                       "totalSec":  0
+                                   },
+                      "stepRegrow":  {
+                                         "count":  0,
+                                         "avgMs":  0,
+                                         "p50Ms":  0,
+                                         "p95Ms":  0,
+                                         "maxMs":  0,
+                                         "totalSec":  0
+                                     },
+                      "stepWorldTree":  {
+                                            "count":  0,
+                                            "avgMs":  0,
+                                            "p50Ms":  0,
+                                            "p95Ms":  0,
+                                            "maxMs":  0,
+                                            "totalSec":  0
+                                        },
+                      "publishAndAck":  {
+                                            "count":  0,
+                                            "avgMs":  0,
+                                            "p50Ms":  0,
+                                            "p95Ms":  0,
+                                            "maxMs":  0,
+                                            "totalSec":  0
+                                        }
+                  },
+    "goldenCheckpoints":  [
+
+                          ],
+    "vivadoReports":  {
+                          "wnsNs":  0.611,
+                          "tnsNs":  0,
+                          "whsNs":  0.039,
+                          "thsNs":  0,
+                          "lutsUsed":  12205,
+                          "lutsTotal":  20800,
+                          "lutsPct":  58.68,
+                          "regsUsed":  11306,
+                          "regsTotal":  41600,
+                          "regsPct":  27.18,
+                          "bramUsed":  42.5,
+                          "bramTotal":  50,
+                          "bramPct":  85,
+                          "dspsUsed":  9,
+                          "dspsTotal":  90,
+                          "dspsPct":  10
+                      }
+}
