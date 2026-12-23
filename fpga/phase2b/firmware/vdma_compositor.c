@@ -1293,8 +1293,10 @@ void vdma_render_world(
             int flip = (int)((lo >> 29) & 1u);
             int flash = (int)((lo >> 30) & 1u);
             DirtyRect dr = { 0, 0, 0, 0 };
-            draw_contact_shadow(fb, sx, sy, 3, HUD_Y, &dr);
-            blit_sprite_clip(fb, sp, sx, sy, tribe, flip, flash, eclipse, HUD_Y, &dr);
+            draw_contact_shadow(fb, sx, sy, 4, HUD_Y, &dr);
+            // Gentle 1px walking bobbing on chibi NPCs & animals (merged inside same DirtyRect)
+            int bob = (sp <= 7u || sp == 31u || sp == 32u) ? (int)(((tick >> 2) + i) & 1u) : 0;
+            blit_sprite_clip(fb, sp, sx, sy - bob, tribe, flip, flash, eclipse, HUD_Y, &dr);
             if (dr.x1 > dr.x0 && dr.y1 > dr.y0) {
                 if (!did_full) dcache_flush_rect(back_addr, dr.x0, dr.y0, dr.x1, dr.y1);
                 if (new_cnt < MAX_RECTS) g_prev_rects[back_bank][new_cnt++] = dr;

@@ -155,29 +155,247 @@ const tileMeta = JSON.parse(readFileSync(join(romDir, 'tiles8x8_meta.json'), 'ut
 const spriteMeta = JSON.parse(readFileSync(join(romDir, 'sprites25d_meta.json'), 'utf8'))
   .sort((a, b) => a.index - b.index);
 
-// Procedural directional shading on static trees, buildings & World Tree sprites
-// Top-left (NW) pixels lift to 32+c (warm sunlit highlight), bottom-right (SE) sink to 64+c (cool shadow).
-// Preserves 0xFF transparency and 0xF0..0xF3 tribe dye tokens strictly untouched!
-const SHADED_SPRITE_IDS = new Set([
-  16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30,
-  33, 34, 35, 36, 37, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53,
-  55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65,
-]);
-for (const s of spriteMeta) {
-  if (!SHADED_SPRITE_IDS.has(s.index)) continue;
-  const w = s.w, h = s.h;
+// V4 Visual Hierarchy Remodel:
+// 1. Shrink & soften ordinary/ancient trees so settlements & NPCs become the clear focal point.
+// 2. Upgrade NPCs (0..7) to crisp 8x10 chibi (Q版大头) sprites with 1px ink outline, role hats,
+//    bright tribe dye tunics (0xF0..0xF2) & held tools/weapons; children (31..32) to 6x8 chibi.
+// 3. Boost building windows/lanterns (emissive 148..150) & crisp outlines on animals/boats.
+function parseSpriteAscii(rows, legend) {
+  const h = rows.length;
+  const w = rows[0].length;
+  const out = new Array(w * h).fill(0xff);
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
-      const p = s.byteOffset + y * w + x;
-      const c = spritePixels[p];
-      if (c === 0xff || c >= 0xf0 || c >= 32) continue;
-      // Preserve crisp ink outline (0) and pure emissive/highlight colors (22, 23, 31)
-      if (c === 0 || c === 22 || c === 23 || c === 31) continue;
-      const nwScore = (1 - x / Math.max(1, w - 1)) * 0.5 + (1 - y / Math.max(1, h - 1)) * 0.5;
-      if (nwScore >= 0.68) spritePixels[p] = 32 + c;      // warm sunlit NW face
-      else if (nwScore <= 0.30) spritePixels[p] = 64 + c; // cool shaded SE face
+      const ch = rows[y][x];
+      if (ch === '.' || ch === ' ') continue;
+      if (!(ch in legend)) throw new Error(`Unknown sprite legend char '${ch}'`);
+      out[y * w + x] = legend[ch];
     }
   }
+  return { w, h, pixels: out };
+}
+
+function downsampleSprite(src, sw, sh, dw, dh, softenTree) {
+  const out = new Array(dw * dh).fill(0xff);
+  for (let y = 0; y < dh; y++) {
+    const sy = Math.min(sh - 1, Math.floor((y + 0.5) * sh / dh));
+    for (let x = 0; x < dw; x++) {
+      const sx = Math.min(sw - 1, Math.floor((x + 0.5) * sw / dw));
+      let c = src[sy * sw + sx];
+      if (c === 0xff) continue;
+      // Soften bright green canopy pixels toward calm muted moss so trees sit gently in the background.
+      if (softenTree && (c === 14 || c === 46 || c === 11 || c === 43)) c = 98;
+      else if (softenTree && (c === 10 || c === 42)) c = 97;
+      out[y * dw + x] = c;
+    }
+  }
+  return out;
+}
+
+const CHIBI_LEGEND = {
+  'K': 0,    // 1px dark ink outline / eyes
+  'S': 140,  // warm ivory-peach skin tone
+  'H': 123,  // warm chestnut hair
+  'G': 146,  // warm gold / straw / helmet accent
+  'M': 117,  // bright steel / spear tip
+  'W': 124,  // timber handle / staff
+  'L': 101,  // leaf/hood accent
+  'D': 0xf0, // tribe primary dye
+  'd': 0xf1, // tribe shadow dye
+  'b': 0xf2, // tribe highlight dye
+  'T': 0xf3, // tribe tool dye
+  'E': 149,  // lantern warm amber glow
+};
+
+// 8x10 Chibi NPC templates (2 walking frames each: legs & tool shift gently)
+const CHIBI_SPRITES = {
+  0: parseSpriteAscii([ // Gatherer 0 (straw hat + basket)
+    '..GGGG..',
+    '.GbbbGG.',
+    '.KSSSSK.',
+    '.KSKKSK.',
+    '.KbbbbK.',
+    'KDDFDDWK',
+    'KDDDDDK.',
+    '.Kd..dK.',
+    '.KK..KK.',
+    '........',
+  ].map(r => r.replace(/F/g, 'E')), CHIBI_LEGEND),
+  1: parseSpriteAscii([ // Gatherer 1
+    '..GGGG..',
+    '.GbbbGG.',
+    '.KSSSSK.',
+    '.KSKKSK.',
+    '.KbbbbK.',
+    '.KDDEDWK',
+    'KDDDDDK.',
+    '..KddK..',
+    '..KKKK..',
+    '........',
+  ], CHIBI_LEGEND),
+  2: parseSpriteAscii([ // Builder 0 (hard amber cap + hammer)
+    '.GGGGGG.',
+    'KGbbbbGK',
+    '.KSSSSK.',
+    '.KSKKSK.',
+    '.KbbbbK.',
+    'KDDFDDMK',
+    'KDDDDDWK',
+    '.Kd..dK.',
+    '.KK..KK.',
+    '........',
+  ].map(r => r.replace(/F/g, 'd')), CHIBI_LEGEND),
+  3: parseSpriteAscii([ // Builder 1
+    '.GGGGGG.',
+    'KGbbbbGK',
+    '.KSSSSK.',
+    '.KSKKSK.',
+    '.KbbbbK.',
+    '.KDDdDMK',
+    'KDDDDDWK',
+    '..KddK..',
+    '..KKKK..',
+    '........',
+  ], CHIBI_LEGEND),
+  4: parseSpriteAscii([ // Explorer 0 (leaf cloak hood + glowing lantern staff)
+    '..LLLL..',
+    '.LDDDDL.',
+    '.KSSSSK.',
+    '.KSKKSK.',
+    '.KbbbbK.',
+    'KDDDDDWK',
+    'KDDDDDEK',
+    '.Kd..dK.',
+    '.KK..KK.',
+    '........',
+  ], CHIBI_LEGEND),
+  5: parseSpriteAscii([ // Explorer 1
+    '..LLLL..',
+    '.LDDDDL.',
+    '.KSSSSK.',
+    '.KSKKSK.',
+    '.KbbbbK.',
+    '.KDDDDWK',
+    'KDDDDDEK',
+    '..KddK..',
+    '..KKKK..',
+    '........',
+  ], CHIBI_LEGEND),
+  6: parseSpriteAscii([ // Guard 0 (steel helm + bright crest + spear & shield)
+    '...bb...',
+    '.KMMMMK.',
+    '.KSSSSK.',
+    '.KSKKSK.',
+    'MKbbbbKM',
+    'WKDDDDKM',
+    'WKDDDDK.',
+    '.Kd..dK.',
+    '.KK..KK.',
+    '........',
+  ], CHIBI_LEGEND),
+  7: parseSpriteAscii([ // Guard 1
+    '...bb...',
+    '.KMMMMK.',
+    '.KSSSSK.',
+    '.KSKKSK.',
+    'MKbbbbKM',
+    'WKDDDDKM',
+    '.KDDDDK.',
+    '..KddK..',
+    '..KKKK..',
+    '........',
+  ], CHIBI_LEGEND),
+  31: parseSpriteAscii([ // Child 0 (6x8 cute chibi)
+    '.HHHH.',
+    'KSSSSK',
+    'KSKKSK',
+    'KbbbbK',
+    'KDDDDK',
+    '.KddK.',
+    '.K..K.',
+    '......',
+  ], CHIBI_LEGEND),
+  32: parseSpriteAscii([ // Child 1 (6x8 cute chibi)
+    '.HHHH.',
+    'KSSSSK',
+    'KSKKSK',
+    'KbbbbK',
+    'KDDDDK',
+    '.KddK.',
+    '..KK..',
+    '......',
+  ], CHIBI_LEGEND),
+};
+
+const TREE_RESIZE = {
+  19: [6, 7],   // treeSapling
+  42: [5, 6],   // treeSaplingMaple
+  43: [5, 6],   // treeSaplingBlossom
+  44: [5, 6],   // treeSaplingPine
+  20: [7, 10],  // treeOak
+  21: [7, 10],  // treePine
+  45: [7, 10],  // treeMaple
+  46: [7, 10],  // treeBlossom
+  47: [7, 10],  // treeShedding
+  48: [9, 12],  // treeOakAncient
+  49: [9, 12],  // treePineAncient
+  50: [9, 12],  // treeMapleAncient
+  51: [9, 12],  // treeBlossomAncient
+};
+
+const BUILDING_IDS = new Set([24, 25, 26, 27, 28, 29, 30, 33, 34, 35, 36, 37, 55, 56, 57, 58, 59]);
+const SHADED_SPRITE_IDS = new Set([
+  16, 17, 18, 22, 23, 24, 25, 26, 27, 28, 29, 30,
+  33, 34, 35, 36, 37, 52, 53, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65,
+]);
+
+// Repack all sprites with V4 hierarchy updates
+const finalSpritePixels = [];
+for (const s of spriteMeta) {
+  let w = s.w, h = s.h, ax = s.anchorX, ay = s.anchorY;
+  let pix = spritePixels.slice(s.byteOffset, s.byteOffset + s.byteLength);
+
+  if (s.index in CHIBI_SPRITES) {
+    const ch = CHIBI_SPRITES[s.index];
+    w = ch.w; h = ch.h; ax = Math.floor(w / 2); ay = h - 1;
+    pix = ch.pixels.slice();
+  } else if (s.index in TREE_RESIZE) {
+    const [dw, dh] = TREE_RESIZE[s.index];
+    pix = downsampleSprite(pix, w, h, dw, dh, true);
+    w = dw; h = dh; ax = Math.floor(w / 2); ay = h - 1;
+  } else {
+    // Preserve directional NW-sun / SE-shadow shading on buildings, World Tree & rocks
+    if (SHADED_SPRITE_IDS.has(s.index)) {
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const p = y * w + x;
+          const c = pix[p];
+          if (c === 0xff || c >= 0xf0 || c >= 32) continue;
+          if (c === 0 || c === 22 || c === 23 || c === 31) continue;
+          const nwScore = (1 - x / Math.max(1, w - 1)) * 0.5 + (1 - y / Math.max(1, h - 1)) * 0.5;
+          if (nwScore >= 0.68) pix[p] = 32 + c;
+          else if (nwScore <= 0.30) pix[p] = 64 + c;
+        }
+      }
+    }
+    // Make building warm windows/torches glow brightly at Dusk & Night (emissive 149)
+    if (BUILDING_IDS.has(s.index)) {
+      for (let i = 0; i < pix.length; i++) {
+        if (pix[i] === 22 || pix[i] === 23) pix[i] = 149;
+      }
+    }
+    // Boost white/ivory sails on boats for high readability over deep indigo water
+    if (s.index === 40 || s.index === 41) {
+      for (let i = 0; i < pix.length; i++) {
+        if (pix[i] === 20 || pix[i] === 31) pix[i] = 142;
+      }
+    }
+  }
+
+  s.byteOffset = finalSpritePixels.length;
+  s.byteLength = pix.length;
+  s.w = w; s.h = h; s.anchorX = ax; s.anchorY = ay;
+  for (let i = 0; i < pix.length; i++) finalSpritePixels.push(pix[i] & 0xff);
 }
 
 if (palette565.length !== 32) throw new Error(`Expected 32 base palette colors, got ${palette565.length}`);
@@ -205,7 +423,7 @@ const tileBytes = tilePixels.length;
 const spriteDescOffset = tileOffset + tileBytes;
 const spriteDescBytes = spriteMeta.length * 8;
 const spriteDataOffset = spriteDescOffset + spriteDescBytes;
-const spriteDataBytes = spritePixels.length;
+const spriteDataBytes = finalSpritePixels.length;
 const totalBytes = spriteDataOffset + spriteDataBytes;
 
 const buf = Buffer.alloc(totalBytes);
@@ -251,7 +469,7 @@ for (let i = 0; i < spriteMeta.length; i++) {
   // Count whether sprite uses dye tokens
   let hasDye = 0;
   for (let p = s.byteOffset; p < s.byteOffset + s.byteLength; p++) {
-    const c = spritePixels[p];
+    const c = finalSpritePixels[p];
     if (c >= 0xf0 && c <= 0xf3) { hasDye = 1; break; }
   }
   buf.writeUInt16LE(hasDye, off + 6);
@@ -260,8 +478,8 @@ for (let i = 0; i < spriteMeta.length; i++) {
 // Sprite pixels (8-bit indexed with 0xFF transparent & 0xF0..0xF3 dye mask)
 let dyePixelCount = 0;
 let alphaPixelCount = 0;
-for (let i = 0; i < spritePixels.length; i++) {
-  const c = spritePixels[i] & 0xff;
+for (let i = 0; i < finalSpritePixels.length; i++) {
+  const c = finalSpritePixels[i] & 0xff;
   if (c === 0xff) alphaPixelCount++;
   else if (c >= 0xf0 && c <= 0xf3) dyePixelCount++;
   buf[spriteDataOffset + i] = c;
