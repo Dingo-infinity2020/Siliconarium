@@ -3303,7 +3303,7 @@ static void project_and_publish(
 
 int main(void) {
     board_init(); setvbuf(stdout, NULL, _IONBF, 0);
-    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M3_FAST_HUD\r\n");
+    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M3_PLY2D_V2\r\n");
     JSRuntime *runtime = JS_NewRuntime();
     if (!runtime) { printf("FAULT runtime allocation\r\n"); return 1; }
     JS_SetMemoryLimit(runtime, 96 * 1024 * 1024); JS_SetMaxStackSize(runtime, 512 * 1024);

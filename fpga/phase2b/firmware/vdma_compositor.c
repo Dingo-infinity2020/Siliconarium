@@ -426,6 +426,57 @@ static inline uint16_t darken565_12pct(uint16_t c) {
     return pack565(r, g, b);
 }
 
+static inline uint16_t shadow565_soft(uint16_t c) {
+    // Cool ambient-occlusion contact shadow (~62.5% brightness, subtle twilight blue shift)
+    unsigned r = (c >> 11) & 0x1fu, g = (c >> 5) & 0x3fu, b = c & 0x1fu;
+    r = (r * 5u) >> 3;
+    g = (g * 5u) >> 3;
+    b = (b * 6u + 1u) >> 3;
+    return pack565(r, g, b);
+}
+
+static inline uint16_t lift565_sun(uint16_t c) {
+    // Subtle golden-hour NW bevel highlight (+~12% warm lift)
+    unsigned r = (c >> 11) & 0x1fu, g = (c >> 5) & 0x3fu, b = c & 0x1fu;
+    r = r + 3u; if (r > 31u) r = 31u;
+    g = g + 5u; if (g > 63u) g = 63u;
+    b = b + 1u; if (b > 31u) b = 31u;
+    return pack565(r, g, b);
+}
+
+static void draw_contact_shadow(uint16_t *fb, int ox, int oy, int half_w, int max_y, DirtyRect *expand) {
+    // Soft elliptical SE-shifted ground contact shadow (tabletop diorama depth)
+    int sx0 = ox - half_w + 1;
+    int sx1 = ox + half_w + 1;
+    int sy0 = oy - 1;
+    int sy1 = oy + 1;
+    if (sx0 < 0) sx0 = 0;
+    if (sx1 > (int)VDMA_W) sx1 = (int)VDMA_W;
+    if (sy0 < 0) sy0 = 0;
+    if (sy1 > max_y) sy1 = max_y;
+    if (sx0 >= sx1 || sy0 >= sy1) return;
+    for (int y = sy0; y < sy1; y++) {
+        uint16_t *row = fb + y * (int)VDMA_W;
+        int x_pad = (y == sy0) ? 0 : 1;
+        int ax0 = sx0 + x_pad;
+        int ax1 = sx1 - x_pad;
+        for (int x = ax0; x < ax1; x++) {
+            row[x] = shadow565_soft(row[x]);
+        }
+    }
+    if (expand) {
+        if (expand->x1 > expand->x0) {
+            if (sx0 < expand->x0) expand->x0 = (int16_t)sx0;
+            if (sy0 < expand->y0) expand->y0 = (int16_t)sy0;
+            if (sx1 > expand->x1) expand->x1 = (int16_t)sx1;
+            if (sy1 > expand->y1) expand->y1 = (int16_t)sy1;
+        } else {
+            expand->x0 = (int16_t)sx0; expand->y0 = (int16_t)sy0;
+            expand->x1 = (int16_t)sx1; expand->y1 = (int16_t)sy1;
+        }
+    }
+}
+
 static inline uint16_t brighten565_soft(uint16_t c) {
     unsigned r = (c >> 11) & 0x1fu, g = (c >> 5) & 0x3fu, b = c & 0x1fu;
     r = r + 5u; if (r > 31u) r = 31u;
@@ -689,6 +740,57 @@ static void draw_terrain_cell_to_base(uint16_t *fb, uint32_t *fb32, const uint16
     } else {
         unsigned tidx = terrain_tile_index(tv, bv, fg, wx, wy, frame);
         draw_tile_to_fb(fb32, pal, tx, ty, tidx);
+        int base_row = ty * 8;
+        int max_r = (base_row + 8 > HUD_Y) ? (HUD_Y - base_row) : 8;
+        int bx = tx * 8;
+        // Tabletop 2.5D terrain edge transitions & directional bevels (zero extra RAM).
+        if (tv == 2u && bv == 0u) {
+            // Soft warm sand-to-grass dappled border
+            int g_n = (wy > 0) && (terrain[(wy - 1) * GRID_W + wx] == 3u);
+            int g_s = (wy + 1 < GRID_H) && (terrain[(wy + 1) * GRID_W + wx] == 3u);
+            int g_w = (wx > 0) && (terrain[wy * GRID_W + (wx - 1)] == 3u);
+            int g_e = (wx + 1 < GRID_W) && (terrain[wy * GRID_W + (wx + 1)] == 3u);
+            if (g_n || g_s || g_w || g_e) {
+                uint16_t edge_c = blend565_50(pal[5], pal[10]);
+                for (int r = 0; r < max_r; r++) {
+                    uint16_t *dst = fb + (base_row + r) * (int)VDMA_W + bx;
+                    for (int c = 0; c < 8; c++) {
+                        if (((r + c) & 1) == 0 &&
+                            ((g_n && r == 0) || (g_s && r == 7) || (g_w && c == 0) || (g_e && c == 7))) {
+                            dst[c] = edge_c;
+                        }
+                    }
+                }
+            }
+        } else if (tv >= 4u && bv == 0u) {
+            // Sunlit NW highlight & cool SE cliff drop bevel on mountains/hills
+            int lo_n = (wy > 0) && (terrain[(wy - 1) * GRID_W + wx] < tv);
+            int lo_w = (wx > 0) && (terrain[wy * GRID_W + (wx - 1)] < tv);
+            int lo_s = (wy + 1 < GRID_H) && (terrain[(wy + 1) * GRID_W + wx] < tv);
+            int lo_e = (wx + 1 < GRID_W) && (terrain[wy * GRID_W + (wx + 1)] < tv);
+            if (lo_n || lo_w || lo_s || lo_e) {
+                if (lo_n) {
+                    uint16_t *top = fb + base_row * (int)VDMA_W + bx;
+                    for (int c = 0; c < 8; c++) top[c] = lift565_sun(top[c]);
+                }
+                if (lo_w) {
+                    for (int r = 0; r < max_r; r++) {
+                        uint16_t *px = fb + (base_row + r) * (int)VDMA_W + bx;
+                        *px = lift565_sun(*px);
+                    }
+                }
+                if (lo_s && max_r == 8) {
+                    uint16_t *bot = fb + (base_row + 7) * (int)VDMA_W + bx;
+                    for (int c = 0; c < 8; c++) bot[c] = shadow565_soft(bot[c]);
+                }
+                if (lo_e) {
+                    for (int r = 0; r < max_r; r++) {
+                        uint16_t *px = fb + (base_row + r) * (int)VDMA_W + bx + 7;
+                        *px = shadow565_soft(*px);
+                    }
+                }
+            }
+        }
     }
 
     // Subtle regional atmospheric tint for Rain / Storm land tiles (fast 32-bit dual-pixel ops).
@@ -773,6 +875,11 @@ static void rebuild_base_layer(
                 sid = 18;
             }
             if (sid >= 0) {
+                // Bake soft directional contact shadow under static trees/buildings/World Tree
+                if (b != 1u && b != 4u && b != 8u && b != 11u) {
+                    int sw = (r == 5u) ? 7 : ((b != 0u) ? 5 : 4);
+                    draw_contact_shadow(fb, tx * 8 + 4, oy, sw, HUD_Y, 0);
+                }
                 blit_sprite_clip(fb, (unsigned)sid, tx * 8 + 4, oy, tribe, flip, 0, eclipse, HUD_Y, 0);
             }
         }
@@ -1084,6 +1191,10 @@ void vdma_render_world(
                         else if (rv == 3 && amt[ci] > 0) sid = tv == 5 ? 22 : 23;
                         else if (rv == 4) sid = 18;
                         if (sid >= 0) {
+                            if (bv != 1u && bv != 4u && bv != 8u && bv != 11u) {
+                                int sw = (rv == 5) ? 7 : ((bv != 0u) ? 5 : 4);
+                                draw_contact_shadow((uint16_t *)BASE_FB, tx * 8 + 4, ty * 8 + 7, sw, HUD_Y, 0);
+                            }
                             blit_sprite_clip((uint16_t *)BASE_FB, (unsigned)sid, tx * 8 + 4, ty * 8 + 7, tr, flip, 0, eclipse, HUD_Y, 0);
                         }
                         if (sig_changed) {
@@ -1119,6 +1230,7 @@ void vdma_render_world(
             int flip = (int)((lo >> 29) & 1u);
             int flash = (int)((lo >> 30) & 1u);
             DirtyRect dr = { 0, 0, 0, 0 };
+            draw_contact_shadow(fb, sx, sy, 3, HUD_Y, &dr);
             blit_sprite_clip(fb, sp, sx, sy, tribe, flip, flash, eclipse, HUD_Y, &dr);
             if (dr.x1 > dr.x0 && dr.y1 > dr.y0) {
                 if (!did_full) dcache_flush_rect(back_addr, dr.x0, dr.y0, dr.x1, dr.y1);

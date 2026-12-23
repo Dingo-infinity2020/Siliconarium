@@ -48,34 +48,52 @@ function rgbTo565(r, g, b) {
   return ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3);
 }
 const PLY2D_PALETTE_OVERRIDE = {
-  0:  rgbTo565(18, 15, 22),   // ink_shadow: slightly cooler deep slate
-  1:  rgbTo565(22, 52, 88),   // deep_water: richer abyssal blue
-  2:  rgbTo565(36, 82, 128),  // mid_water: luminous wave crest
-  3:  rgbTo565(52, 132, 168), // shallow_water: vibrant coastal teal
-  4:  rgbTo565(142, 222, 236),// water_foam: crisp seafoam sparkle
-  5:  rgbTo565(240, 212, 148),// sand_light: warm golden beach
-  6:  rgbTo565(212, 172, 108),// sand_mid: sunlit dune
-  10: rgbTo565(82, 152, 68),  // grass_base: lush emerald meadow
-  11: rgbTo565(132, 194, 86), // grass_light: warm sunbeam tuft
-  12: rgbTo565(50, 114, 52),  // grass_deep: deep canopy midtone
-  13: rgbTo565(28, 72, 42),   // forest_dark: cool shaded undergrowth
-  14: rgbTo565(168, 224, 98), // canopy_sun: golden-green crown highlight
-  17: rgbTo565(104, 116, 128),// rock_base: crisp alpine slate
-  18: rgbTo565(172, 186, 200),// rock_light: bright sunlit ridge
+  0:  rgbTo565(18, 16, 26),   // ink_shadow: rich deep plum-slate ink
+  1:  rgbTo565(20, 50, 92),   // deep_water: richer twilight abyssal blue
+  2:  rgbTo565(34, 88, 138),  // mid_water: luminous sapphire swell
+  3:  rgbTo565(52, 142, 178), // shallow_water: vibrant turquoise coastal shelf
+  4:  rgbTo565(156, 232, 240),// water_foam: crisp warm seafoam sparkle
+  5:  rgbTo565(244, 218, 156),// sand_light: sunlit biscuit-gold beach
+  6:  rgbTo565(214, 170, 104),// sand_mid: warm ochre dune shadow
+  7:  rgbTo565(142, 104, 62), // dirt_warm: rich tilled soil midtone
+  8:  rgbTo565(104, 72, 42),  // dirt_dark: shaded earth furrow
+  10: rgbTo565(84, 156, 66),  // grass_base: lush sunlit emerald meadow
+  11: rgbTo565(140, 202, 88), // grass_light: golden-hour sunlit tuft
+  12: rgbTo565(48, 118, 52),  // grass_deep: velvety forest midtone
+  13: rgbTo565(26, 74, 44),   // forest_dark: cool shaded undergrowth
+  14: rgbTo565(178, 230, 102),// canopy_sun: radiant sunlit crown highlight
+  17: rgbTo565(108, 120, 134),// rock_base: crisp alpine slate
+  18: rgbTo565(182, 196, 212),// rock_light: bright sunlit limestone ridge
+  19: rgbTo565(64, 74, 88),   // rock_dark: cool cliff crevice shadow
+  20: rgbTo565(234, 224, 204),// warm_ivory: crisp cream plaster / UI text
+  22: rgbTo565(232, 168, 56), // amber_gold: warm harvest / brass glow
+  24: rgbTo565(216, 76, 64),  // crimson_ply: terracotta-red roof & dye
+  25: rgbTo565(148, 42, 44),  // crimson_dark: deep tile shadow
+  26: rgbTo565(244, 124, 96), // coral_hi: warm terracotta highlight
 };
 for (const [idx, val] of Object.entries(PLY2D_PALETTE_OVERRIDE)) {
   palette565[Number(idx)] = val;
 }
 
-// Enhance water tiles (0..3) and moat tiles (18..19) with subtle layered ply2d shimmer
+// Enhance water, meadow, sand, cliff & farm tiles with cohesive ply2d micro-texture
 function setTilePx(tidx, x, y, c) { tilePixels[tidx * 64 + y * 8 + x] = c; }
+// Water tiles (0..3) and moat tiles (18..19)
 setTilePx(0, 2, 2, 2); setTilePx(0, 3, 2, 2); setTilePx(0, 5, 6, 2);
 setTilePx(1, 5, 2, 2); setTilePx(1, 6, 2, 2); setTilePx(1, 2, 5, 2); setTilePx(1, 3, 5, 4);
 setTilePx(2, 1, 2, 4); setTilePx(2, 2, 2, 4); setTilePx(2, 5, 6, 4);
 setTilePx(3, 4, 2, 4); setTilePx(3, 5, 2, 4); setTilePx(3, 2, 5, 4); setTilePx(3, 6, 6, 2);
 setTilePx(18, 2, 3, 4); setTilePx(19, 5, 4, 4);
-// Subtle sunlit dew highlights on grass variants (7..9)
-setTilePx(7, 3, 2, 14); setTilePx(8, 2, 2, 31); setTilePx(9, 5, 3, 30);
+// Warm sunlit sand ripple accents (4..5)
+setTilePx(4, 1, 2, 6); setTilePx(4, 2, 2, 6); setTilePx(4, 5, 5, 6); setTilePx(4, 6, 5, 6);
+setTilePx(5, 2, 3, 6); setTilePx(5, 3, 3, 6); setTilePx(5, 4, 6, 6);
+// Painterly grass tufts & tiny sunlit wildflowers (6..9)
+setTilePx(6, 1, 5, 11); setTilePx(6, 6, 2, 12); setTilePx(6, 5, 6, 12);
+setTilePx(7, 3, 2, 14); setTilePx(7, 2, 3, 11); setTilePx(7, 6, 5, 12);
+setTilePx(8, 2, 2, 31); setTilePx(8, 3, 2, 14); setTilePx(8, 5, 6, 11);
+setTilePx(9, 5, 3, 22); setTilePx(9, 4, 3, 14); setTilePx(9, 1, 6, 12);
+// Alpine rock striations & sunlit edges (10..11)
+setTilePx(10, 1, 1, 18); setTilePx(10, 2, 1, 18); setTilePx(10, 5, 6, 19); setTilePx(10, 6, 6, 19);
+setTilePx(11, 2, 2, 18); setTilePx(11, 3, 1, 18); setTilePx(11, 4, 5, 19); setTilePx(11, 5, 5, 19);
 const tileMeta = JSON.parse(readFileSync(join(romDir, 'tiles8x8_meta.json'), 'utf8'));
 const spriteMeta = JSON.parse(readFileSync(join(romDir, 'sprites25d_meta.json'), 'utf8'))
   .sort((a, b) => a.index - b.index);
