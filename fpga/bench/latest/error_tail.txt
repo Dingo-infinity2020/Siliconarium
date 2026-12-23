@@ -1,1 +1,0 @@
-ERROR: Required tool not found: D:\AMDDesignTools\2026.1\bin\xsdb.bat (or xsdb in PATH)

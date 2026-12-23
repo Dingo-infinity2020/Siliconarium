@@ -40,7 +40,7 @@
 ├── src/
 │   ├── sim/
 │   │   ├── constants.ts        # 所有网格尺寸、枚举、规则常量、阈值（硬件常数单一事实源）
-│   │   ├── lfsr.ts             # 32-bit Galois LFSR (poly 0x80200003, default seed 0x7A35B001)
+│   │   ├── lfsr.ts             # 32-bit Galois LFSR (poly 0xD0000001, default seed 0x7A35B001)
 │   │   ├── world.ts            # 160x90 纯整数确定性仿真内核（地形/生态/世界树/外交/气象/NPC）
 │   │   ├── director.ts         # 固定 60Hz VSync 节拍自动导播状态机（不随仿真倍速变化）
 │   │   └── world.test.ts       # 12 项确定性与硬件约束单元测试（npm test）
@@ -117,9 +117,9 @@
 ### 4.2 32-bit Galois LFSR 硬件参考（Verilog 1:1 等价）
 
 ```verilog
-// 对应 src/sim/lfsr.ts (LFSR_POLY_MASK = 32'h80200003, DEFAULT_SEED = 32'h7A35B001)
+// 对应 src/sim/lfsr.ts (LFSR_POLY_MASK = 32'hD0000001, DEFAULT_SEED = 32'h7A35B001)
 wire lsb = lfsr_reg[0];
-wire [31:0] lfsr_next = (lfsr_reg >> 1) ^ (lsb ? 32'h80200003 : 32'h0);
+wire [31:0] lfsr_next = (lfsr_reg >> 1) ^ (lsb ? 32'hD0000001 : 32'h0);
 ```
 
 ### 4.3 按键、LED 与数码管硬件语义映射

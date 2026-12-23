@@ -1,99 +1,146 @@
 {
-    "status":  "FAIL",
-    "timestampUtc":  "2026-12-23T03:37:44.4690242Z",
+    "status":  "PASS",
+    "timestampUtc":  "2026-12-23T05:13:46.3831773Z",
     "gitBranch":  "main",
-    "gitCommit":  "9b1be3c",
-    "mode":  "firmware",
-    "firmwareTag":  "UNKNOWN",
-    "elfSize":  "",
+    "gitCommit":  "8617333",
+    "mode":  "program",
+    "firmwareTag":  "P2B_OPT1",
+    "elfSize":  "1576232\t   1584\t 242568\t1820384\t 1bc6e0\tsiliconarium.elf",
     "port":  "COM3",
     "targetTick":  600,
-    "lastTickReached":  -1,
-    "totalWallSeconds":  0.3,
-    "simElapsedSeconds":  0,
-    "bootMs":  null,
-    "overallTicksPerSec":  0,
-    "pureSimTicksPerSec":  0,
-    "matchedReferenceCount":  0,
-    "goldenPassedCount":  0,
+    "lastTickReached":  600,
+    "totalWallSeconds":  364.47,
+    "simElapsedSeconds":  328.84,
+    "bootMs":  3680.9,
+    "overallTicksPerSec":  1.82,
+    "pureSimTicksPerSec":  2.13,
+    "matchedReferenceCount":  121,
+    "goldenPassedCount":  4,
     "retryCount":  0,
-    "error":  "Required tool not found: D:\\AMDDesignTools\\2026.1\\bin\\xsdb.bat (or xsdb in PATH)",
+    "error":  null,
     "profiling":  {
                       "stepAll":  {
-                                      "count":  0,
-                                      "avgMs":  0,
-                                      "p50Ms":  0,
-                                      "p95Ms":  0,
-                                      "maxMs":  0,
-                                      "totalSec":  0
+                                      "count":  600,
+                                      "avgMs":  468.92,
+                                      "p50Ms":  460.56,
+                                      "p95Ms":  798.6,
+                                      "maxMs":  1148.49,
+                                      "totalSec":  281.35
                                   },
                       "stepNormal":  {
-                                         "count":  0,
-                                         "avgMs":  0,
-                                         "p50Ms":  0,
-                                         "p95Ms":  0,
-                                         "maxMs":  0,
-                                         "totalSec":  0
+                                         "count":  360,
+                                         "avgMs":  425.13,
+                                         "p50Ms":  441.87,
+                                         "p95Ms":  673.66,
+                                         "maxMs":  1029.84,
+                                         "totalSec":  153.05
                                      },
                       "stepBuildings":  {
-                                            "count":  0,
-                                            "avgMs":  0,
-                                            "p50Ms":  0,
-                                            "p95Ms":  0,
-                                            "maxMs":  0,
-                                            "totalSec":  0
+                                            "count":  85,
+                                            "avgMs":  488.36,
+                                            "p50Ms":  490.43,
+                                            "p95Ms":  822.88,
+                                            "maxMs":  1148.49,
+                                            "totalSec":  41.51
                                         },
                       "stepPheromone":  {
-                                            "count":  0,
-                                            "avgMs":  0,
-                                            "p50Ms":  0,
-                                            "p95Ms":  0,
-                                            "maxMs":  0,
-                                            "totalSec":  0
+                                            "count":  100,
+                                            "avgMs":  546.38,
+                                            "p50Ms":  516.51,
+                                            "p95Ms":  860.94,
+                                            "maxMs":  1069.09,
+                                            "totalSec":  54.64
                                         },
                       "stepTerritory":  {
-                                            "count":  0,
-                                            "avgMs":  0,
-                                            "p50Ms":  0,
-                                            "p95Ms":  0,
-                                            "maxMs":  0,
-                                            "totalSec":  0
+                                            "count":  75,
+                                            "avgMs":  661.85,
+                                            "p50Ms":  722.84,
+                                            "p95Ms":  968.94,
+                                            "maxMs":  1148.49,
+                                            "totalSec":  49.64
                                         },
                       "stepFire":  {
-                                       "count":  0,
-                                       "avgMs":  0,
-                                       "p50Ms":  0,
-                                       "p95Ms":  0,
-                                       "maxMs":  0,
-                                       "totalSec":  0
+                                       "count":  60,
+                                       "avgMs":  559.33,
+                                       "p50Ms":  504.15,
+                                       "p95Ms":  941.93,
+                                       "maxMs":  1148.49,
+                                       "totalSec":  33.56
                                    },
                       "stepRegrow":  {
-                                         "count":  0,
-                                         "avgMs":  0,
-                                         "p50Ms":  0,
-                                         "p95Ms":  0,
-                                         "maxMs":  0,
-                                         "totalSec":  0
+                                         "count":  30,
+                                         "avgMs":  706.99,
+                                         "p50Ms":  747.32,
+                                         "p95Ms":  968.94,
+                                         "maxMs":  1148.49,
+                                         "totalSec":  21.21
                                      },
                       "stepWorldTree":  {
-                                            "count":  0,
-                                            "avgMs":  0,
-                                            "p50Ms":  0,
-                                            "p95Ms":  0,
-                                            "maxMs":  0,
-                                            "totalSec":  0
+                                            "count":  25,
+                                            "avgMs":  685.9,
+                                            "p50Ms":  727.11,
+                                            "p95Ms":  968.94,
+                                            "maxMs":  1069.09,
+                                            "totalSec":  17.15
                                         },
                       "publishAndAck":  {
-                                            "count":  0,
-                                            "avgMs":  0,
-                                            "p50Ms":  0,
-                                            "p95Ms":  0,
-                                            "maxMs":  0,
-                                            "totalSec":  0
+                                            "count":  121,
+                                            "avgMs":  392.45,
+                                            "p50Ms":  382.03,
+                                            "p95Ms":  626.77,
+                                            "maxMs":  690.82,
+                                            "totalSec":  47.49
                                         }
                   },
     "goldenCheckpoints":  [
-
+                              {
+                                  "tick":  0,
+                                  "checksum":  "B28B3F82",
+                                  "mapHash":  "CF282C2D",
+                                  "population":  50,
+                                  "year":  0,
+                                  "tribes":  5,
+                                  "worldTreeStage":  0,
+                                  "worldTreeVitality":  90,
+                                  "elapsedSeconds":  0,
+                                  "golden":  true
+                              },
+                              {
+                                  "tick":  60,
+                                  "checksum":  "9CF169D4",
+                                  "mapHash":  "83A30287",
+                                  "population":  55,
+                                  "year":  0,
+                                  "tribes":  5,
+                                  "worldTreeStage":  0,
+                                  "worldTreeVitality":  103,
+                                  "elapsedSeconds":  17.17,
+                                  "golden":  true
+                              },
+                              {
+                                  "tick":  240,
+                                  "checksum":  "55E87F9E",
+                                  "mapHash":  "FE2987C4",
+                                  "population":  76,
+                                  "year":  1,
+                                  "tribes":  5,
+                                  "worldTreeStage":  0,
+                                  "worldTreeVitality":  148,
+                                  "elapsedSeconds":  97.99,
+                                  "golden":  true
+                              },
+                              {
+                                  "tick":  600,
+                                  "checksum":  "C9795A0E",
+                                  "mapHash":  "B2CADCD8",
+                                  "population":  126,
+                                  "year":  3,
+                                  "tribes":  5,
+                                  "worldTreeStage":  1,
+                                  "worldTreeVitality":  267,
+                                  "elapsedSeconds":  328.84,
+                                  "golden":  true
+                              }
                           ],
     "vivadoReports":  {
                           "wnsNs":  0.611,

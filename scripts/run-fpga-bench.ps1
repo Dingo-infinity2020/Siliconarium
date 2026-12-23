@@ -17,6 +17,7 @@ param(
     [int]$UntilTick = 600,
     [int]$IdleSeconds = 180,
     [string]$VivadoRoot = 'D:\AMDDesignTools\2026.1',
+    [string]$XsdbPath = '',
     [switch]$CleanFirmware,
     [switch]$NoPull,
     [switch]$NoPush
@@ -29,12 +30,51 @@ $build = Join-Path $root 'build\phase2b'
 $benchDir = Join-Path $root 'fpga\bench\latest'
 New-Item -ItemType Directory -Force $build, $benchDir | Out-Null
 
-function Resolve-Tool([string]$subpath, [string]$fallbackName) {
-    $candidate = Join-Path $VivadoRoot $subpath
-    if (Test-Path -LiteralPath $candidate) { return $candidate }
+function Resolve-Tool([string]$subpath, [string]$fallbackName, [string]$explicitPath = '') {
+    $searched = [System.Collections.Generic.List[string]]::new()
+
+    if ($explicitPath) {
+        $searched.Add($explicitPath)
+        if (Test-Path -LiteralPath $explicitPath) { return (Resolve-Path -LiteralPath $explicitPath).Path }
+        throw "Explicit path for '$fallbackName' not found: $explicitPath"
+    }
+
+    $roots = [System.Collections.Generic.List[string]]::new()
+    foreach ($r in @($VivadoRoot, $env:XILINX_VIVADO, $env:XILINX_VITIS)) {
+        if ($r -and !$roots.Contains($r)) { $roots.Add($r) }
+    }
+
+    $relPaths = [System.Collections.Generic.List[string]]::new()
+    $relPaths.Add($subpath)
+    if ($fallbackName -eq 'xsdb') {
+        foreach ($alt in @(
+            'Vivado\bin\xsdb.bat',
+            'Vitis\bin\xsdb.bat',
+            '..\Vitis\bin\xsdb.bat',
+            '..\Vivado\bin\xsdb.bat',
+            '..\..\Vitis\2026.1\bin\xsdb.bat',
+            '..\..\Vivado\2026.1\bin\xsdb.bat'
+        )) { $relPaths.Add($alt) }
+    } elseif ($fallbackName -eq 'vivado') {
+        foreach ($alt in @('Vivado\bin\vivado.bat', '..\Vivado\bin\vivado.bat')) { $relPaths.Add($alt) }
+    }
+
+    if ($fallbackName -eq 'xsdb' -and $env:XSDB_BIN) {
+        $searched.Add($env:XSDB_BIN)
+        if (Test-Path -LiteralPath $env:XSDB_BIN) { return (Resolve-Path -LiteralPath $env:XSDB_BIN).Path }
+    }
+
+    foreach ($base in $roots) {
+        foreach ($rel in $relPaths) {
+            $candidate = [IO.Path]::GetFullPath((Join-Path $base $rel))
+            $searched.Add($candidate)
+            if (Test-Path -LiteralPath $candidate) { return $candidate }
+        }
+    }
+
     $cmd = Get-Command $fallbackName -ErrorAction SilentlyContinue
     if ($cmd) { return $cmd.Source }
-    throw "Required tool not found: $candidate (or $fallbackName in PATH)"
+    throw "Required tool '$fallbackName' not found. Checked:`n  - $($searched -join "`n  - ")`n  - PATH ($fallbackName)`nPass -XsdbPath / -VivadoRoot or set `$env:XSDB_BIN."
 }
 
 function Write-Utf8([string]$path, [string]$content) {
@@ -151,7 +191,7 @@ try {
     $gitSha = (git rev-parse --short HEAD 2>$null).Trim()
 
     $vivadoBat = $null
-    $xsdbBat = Resolve-Tool 'bin\xsdb.bat' 'xsdb'
+    $xsdbBat = Resolve-Tool 'bin\xsdb.bat' 'xsdb' $XsdbPath
     $bitFile = Join-Path $build 'siliconarium_phase2b.bit'
 
     # 1. Optional Vivado bitstream build
