@@ -863,14 +863,12 @@ static void draw_water_tile_fx(uint16_t *fb, const uint8_t *terrain, const uint8
                 }
             }
 
-            // Gentle, continuous breathing shoreline foam (always 1-2px, never blinks off).
+            // V29: Soft organic shoreline transition (no harsh bright cyan rectangular tile border!)
             if (land_n || land_s || land_w || land_e) {
-                int tide = (((gx + gy) >> 3) + (int)(spd_shift >> 1)) & 3;
-                int foam_d = (lw == 3u || tide == 0) ? 2 : 1;
                 int hit_outer = (land_n && r == 0) || (land_s && r == max_r - 1) || (land_w && c == 0) || (land_e && c == 7);
-                int hit_inner = (foam_d == 2) && ((land_n && r == 1) || (land_s && r == max_r - 2) || (land_w && c == 1) || (land_e && c == 6));
-                if (hit_outer) col = (lw == 3u) ? c_foam : c_foam_soft;
-                else if (hit_inner) col = is_shallow ? c_shal_hi : c_mid;
+                if (hit_outer && ((r + c + wx + wy) & 1) == 0) {
+                    col = blend565_50(col, c_shallow);
+                }
             }
 
             dst[c] = col;
@@ -1128,12 +1126,12 @@ static uint16_t biome_color_continuous(int h, int slope, const uint16_t *pal, in
     } else if (h < 48) {
         c = lerp565(pal[2], pal[3], ((h - 28) * 16) / 20); /* mid blue -> coastal blue */
     } else if (h < 57) {
-        uint16_t shallow_aq = pack565(7, 36, 23);
-        c = lerp565(pal[3], shallow_aq, ((h - 48) * 16) / 9); /* shallow turquoise lagoon */
+        uint16_t shallow_aq = pack565(6, 30, 22);
+        c = lerp565(pal[3], shallow_aq, ((h - 48) * 16) / 9); /* calm shallow turquoise */
     } else if (h < 62) {
-        uint16_t shallow_aq = pack565(7, 36, 23);
-        uint16_t foam_soft = lerp565(shallow_aq, pal[4], 12);
-        c = lerp565(shallow_aq, foam_soft, ((h - 57) * 16) / 5); /* organic curved coastal foam arc */
+        /* V29: eliminate harsh bright cyan square ring along sharp riverbanks */
+        uint16_t shallow_aq = pack565(6, 30, 22);
+        c = lerp565(shallow_aq, pal[106], ((h - 57) * 10) / 5); /* smooth shallow -> wet sand */
     } else if (h < 78) {
         c = lerp565(pal[106], pal[5], ((h - 62) * 16) / 16); /* wet ochre shore -> warm sand */
     } else if (h < 120) {
@@ -1266,12 +1264,29 @@ static void draw_terrain_cell_to_base(uint16_t *fb, uint32_t *fb32, const uint16
             fb[(y0 + 4) * (int)VDMA_W + bx + 4] = pal[0];
         }
     } else if (bv == 1u) {
+        /* V29: replace polka-dot biscuit tile 13 ("大饼") with soft, continuous dirt path on land */
         if (g_elev_valid) render_seamless_terrain_cell(fb, pal, tx, base_row, tile_h, wx, wy);
         else {
             unsigned bg_tidx = terrain_tile_index(tv, 0u, fg, wx, wy, frame);
             draw_tile_to_fb_y(fb32, pal, tx, base_row, tile_h, bg_tidx);
         }
-        draw_tile_overlay_transparent_y(fb, pal, tx, base_row, tile_h, 13u);
+        if (tv >= 2u) {
+            uint16_t path_mid = pal[7];
+            for (int r = 0; r < tile_h; r++) {
+                int py = base_row + r;
+                if (py < 0 || py >= HUD_Y) continue;
+                uint16_t *prow = fb + py * (int)VDMA_W + bx;
+                int center_r = (r > 0 && r < tile_h - 1);
+                for (int c = 1; c < 7; c++) {
+                    int center_c = (c >= 2 && c <= 5);
+                    if (center_r && center_c) {
+                        prow[c] = lerp565(prow[c], path_mid, 6);
+                    } else if (((c + r + wx + wy) & 1) == 0 && (center_r || center_c)) {
+                        prow[c] = lerp565(prow[c], path_mid, 3);
+                    }
+                }
+            }
+        }
     } else if (bv == 8u) {
         draw_water_tile_fx(fb, terrain, weather, tv, bv, tx, ty, wx, wy, wphase, eclipse);
     } else if (tv == 0u || tv == 1u) {
@@ -1487,6 +1502,7 @@ static void rebuild_base_layer(
                 }
                 if (!near_castle) {
                     sid = tree_sprite_id(species[ci], amt[ci]);
+                    tribe = 0u; /* V29: never dye natural trees with tribe neon colors */
                     unsigned th = hash2d(wx + 3, wy + 13);
                     flip = (int)(th & 1u);
                     jx = (int)((th >> 1) % 3u) - 1;
@@ -2353,8 +2369,8 @@ void vdma_render_world(
 
     // 3f. V24 Dynamic Living Ocean & Coastline Foam (2.5D projected, lean rect budget)
     if (!is_global) {
-        uint16_t crest_hi = pal[4];
-        uint16_t crest_mid = lerp565(pal[3], pal[4], 9);
+        uint16_t crest_hi = lerp565(pal[3], pal[4], 6);
+        uint16_t crest_mid = lerp565(pal[3], pal[4], 3);
         uint16_t shal_glint = pack565(13, 48, 28);
         int wave_shift = (int)((tick >> 1) & 7u);
         for (int ty = 1; ty < VIS_ROWS - 1 && new_cnt < MAX_RECTS - 24; ty += 4) {

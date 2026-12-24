@@ -78,6 +78,7 @@ const PLY2D_PALETTE_OVERRIDE = {
   24: rgbTo565(216, 76, 64),  // crimson_ply: terracotta-red roof & dye
   25: rgbTo565(148, 42, 44),  // crimson_dark: deep tile shadow
   26: rgbTo565(244, 124, 96), // coral_hi: warm terracotta highlight
+  30: rgbTo565(184, 128, 138),// V29: soft muted cherry-rose (replaces neon magenta 0xca76)
 };
 for (const [idx, val] of Object.entries(PLY2D_PALETTE_OVERRIDE)) {
   palette565[Number(idx)] = val;

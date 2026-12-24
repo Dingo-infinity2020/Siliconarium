@@ -443,29 +443,25 @@ export function buildIsoRock(variant = 0) {
   return bakeVoxelSprite(g, { w: 14, h: 12, cx: 7, cy: 8.6, sxScale: 1.0, syScale: 0.56, szScale: 0.96 });
 }
 
-// 16: Ripe Berry Bush (emerald leafy shrub + warm crimson berries)
+// 16: Ripe Berry Bush (V29: softer, more restrained shrub so World Tree & Castle lead the eye)
 export function buildBerryBush(ripe = true) {
   const g = new VoxelGrid();
-  g.sphere(0, 0, 1.4, 2.3, 1.8, 1.6, ripe ? MAT.LEAF_OAK : MAT.LEAF_PINE);
-  g.sphere(-1.1, 0.5, 1.1, 1.2, 1.1, 1.0, ripe ? MAT.LEAF_OAK : MAT.LEAF_PINE);
-  g.sphere(1.1, -0.3, 1.1, 1.2, 1.1, 1.0, MAT.LEAF_PINE);
+  g.sphere(0, 0, 1.2, 2.0, 1.6, 1.3, ripe ? MAT.LEAF_PINE : MAT.LEAF_PINE);
+  g.sphere(-0.9, 0.4, 1.0, 1.0, 0.9, 0.8, MAT.LEAF_OAK);
   if (ripe) {
     g.set(-1, 1, 2, MAT.STRIPE_R);
-    g.set(1, 1, 2, MAT.STRIPE_R);
-    g.set(0, 1, 1, MAT.STRIPE_R);
-    g.set(-2, 0, 1, MAT.STRIPE_R);
-    g.set(0, 0, 3, MAT.STRIPE_R);
+    g.set(1, 0, 1, MAT.STRIPE_R);
+    g.set(0, 0, 2, MAT.STRIPE_R);
   }
-  return bakeVoxelSprite(g, { w: 10, h: 9, cx: 5, cy: 6.8, sxScale: 1.0, syScale: 0.55, szScale: 0.95 });
+  return bakeVoxelSprite(g, { w: 9, h: 8, cx: 4.5, cy: 6.2, sxScale: 0.86, syScale: 0.48, szScale: 0.84 });
 }
 
-// 18: Tree Stump (cut oak rings top + bark sides)
+// 18: Tree Stump (V29: low, understated weathered dark bark stump)
 export function buildTreeStump() {
   const g = new VoxelGrid();
-  g.box(-1, 1, -1, 1, 0, 1, MAT.WOOD_DARK);
-  g.box(-1, 1, -1, 0, 2, 2, MAT.WOOD);
-  g.set(0, 0, 2, MAT.PLASTER); // warm pale cut wood core
-  return bakeVoxelSprite(g, { w: 9, h: 8, cx: 4.5, cy: 6.2, sxScale: 1.0, syScale: 0.56, szScale: 0.95 });
+  g.box(-1, 1, -1, 0, 0, 0, MAT.WOOD_DARK);
+  g.set(0, 0, 1, MAT.WOOD);
+  return bakeVoxelSprite(g, { w: 7, h: 6, cx: 3.5, cy: 4.8, sxScale: 0.78, syScale: 0.46, szScale: 0.75 });
 }
 
 // 24: Tribe Totem / Shrine Pedestal (14x18, 0-deg 3/4 oblique)
