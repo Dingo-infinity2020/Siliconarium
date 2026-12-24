@@ -3,6 +3,10 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  buildIsoCottage, buildIsoVilla, buildIsoLighthouse, buildIsoTownHall,
+  buildIsoCastle, buildIsoShip, buildIsoOak, buildIsoPine, buildIsoRock,
+} from './voxel-baker.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const romDir = join(root, 'fpga', 'rom');
@@ -775,13 +779,34 @@ const PLY2D_TREES = {
   ], PLY_TREE_LEGEND),
 };
 
-// Repack all sprites with V4 hierarchy updates
+// V20 True 3D Voxel Oblique 3/4 Isometric Sprite Overrides (ply2d Diorama Style)
+const VOXEL_ISO_SPRITES = {
+  16: buildIsoRock(0),
+  17: buildIsoRock(1),
+  18: buildIsoRock(2),
+  20: buildIsoOak(),
+  21: buildIsoPine(),
+  25: buildIsoCottage(),
+  26: buildIsoVilla(false),
+  27: buildIsoVilla(true),
+  28: buildIsoLighthouse(),
+  29: buildIsoTownHall(),
+  33: buildIsoCastle(),
+  40: buildIsoShip(0),
+  41: buildIsoShip(1),
+};
+
+// Repack all sprites with V4 hierarchy updates + V20 3D voxel oblique isometric assets
 const finalSpritePixels = [];
 for (const s of spriteMeta) {
   let w = s.w, h = s.h, ax = s.anchorX, ay = s.anchorY;
   let pix = spritePixels.slice(s.byteOffset, s.byteOffset + s.byteLength);
 
-  if (s.index in CHIBI_SPRITES) {
+  if (s.index in VOXEL_ISO_SPRITES) {
+    const vx = VOXEL_ISO_SPRITES[s.index];
+    w = vx.w; h = vx.h; ax = Math.floor(w / 2); ay = h - 2;
+    pix = vx.pixels.slice();
+  } else if (s.index in CHIBI_SPRITES) {
     const ch = CHIBI_SPRITES[s.index];
     w = ch.w; h = ch.h; ax = Math.floor(w / 2); ay = h - 1;
     pix = ch.pixels.slice();
