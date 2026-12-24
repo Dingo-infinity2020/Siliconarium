@@ -1663,6 +1663,28 @@ static JSValue update_npcs_c(JSContext *ctx, JSValueConst world, int argc, JSVal
 
         int is_child = live.npc_age[id] < NPC_CHILD_AGE_TICKS;
 
+        // 0. V8 Personal space & soft crowd repulsion (prevents stacking/clumping on one tile)
+        if (!is_child && ((tick + (uint32_t)id) & 3u) == 0u) {
+            int crowd = 0;
+            int nid = live.tile_npc_head[cell];
+            while (nid != -1 && crowd < 4) {
+                if (live.npc_alive[nid]) crowd++;
+                nid = live.npc_next_in_tile[nid];
+            }
+            if (crowd >= 2) {
+                int sdx = ((id & 1) ? 2 : -2);
+                int sdy = ((id & 2) ? 2 : -2);
+                int nx = tx + (sdx > 0 ? 1 : -1);
+                int ny = ty + (sdy > 0 ? 1 : -1);
+                if (nx >= 1 && nx < GRID_W - 1 && ny >= 1 && ny < GRID_H - 1 &&
+                    live.terrain[ny * GRID_W + nx] >= 2u) {
+                    live.npc_vx[id] = (int8_t)sdx;
+                    live.npc_vy[id] = (int8_t)sdy;
+                    apply_npc_move_c(id);
+                }
+            }
+        }
+
         // 1. Inter-civilization encounters
         int other_id = find_nearby_other_c(tx, ty, tribe);
         if (other_id != -1 && !is_child) {
@@ -3505,6 +3527,74 @@ static void update_engineering_v7(uint32_t tick, int cam_x, int cam_y, unsigned 
         }
     }
 
+    // 4. V8 Multi-Tribe Balance: Pioneer Dispersal & Tribe Schism / Rebirth (eliminates red-only monopoly)
+    if ((tick % 40u) == 15u) {
+        int dom_t = -1, dom_pop = 0;
+        for (int t = 1; t <= MAX_TRIBES; t++) {
+            if (live.tribe_active[t] && live.tribe_pop[t] > dom_pop) {
+                dom_pop = live.tribe_pop[t];
+                dom_t = t;
+            }
+        }
+        // Check if any tribe slot is extinct or very weak while a dominant tribe is thriving
+        if (dom_t >= 1 && dom_pop >= 18) {
+            for (int nt = 1; nt <= MAX_TRIBES; nt++) {
+                if (nt == dom_t) continue;
+                if (live.tribe_active[nt] && live.tribe_pop[nt] >= 10) continue;
+                // Find fertile land away from dominant capital to found a new/sister settlement
+                int dcx = live.tribe_cap_x[dom_t], dcy = live.tribe_cap_y[dom_t];
+                int fx = -1, fy = -1;
+                for (int tries = 0; tries < 40; tries++) {
+                    int rx = 12 + (int)((tick * 37u + (unsigned)nt * 53u + (unsigned)tries * 29u) % (unsigned)(GRID_W - 24));
+                    int ry = 10 + (int)((tick * 23u + (unsigned)nt * 41u + (unsigned)tries * 19u) % (unsigned)(GRID_H - 20));
+                    int dx = rx - dcx, dy = ry - dcy;
+                    if (dx * dx + dy * dy < 16 * 16) continue;
+                    int ci = ry * GRID_W + rx;
+                    if (live.terrain[ci] == 3u && live.building[ci] == 0u) {
+                        fx = rx; fy = ry; break;
+                    }
+                }
+                if (fx >= 0) {
+                    live.tribe_active[nt] = 1;
+                    live.tribe_cap_x[nt] = (uint8_t)fx;
+                    live.tribe_cap_y[nt] = (uint8_t)fy;
+                    if (g_tribe_stone[nt] < 16) g_tribe_stone[nt] = 16;
+                    int moved = 0;
+                    for (int id = 0; id < MAX_NPCS && moved < 6; id++) {
+                        if (live.npc_alive[id] && live.npc_tribe[id] == (uint8_t)dom_t &&
+                            live.npc_age[id] >= NPC_CHILD_AGE_TICKS && live.tribe_pop[dom_t] > 12) {
+                            live.npc_tribe[id] = (uint8_t)nt;
+                            live.npc_x[id] = (int16_t)(fx * 16 + (moved - 2) * 14);
+                            live.npc_y[id] = (int16_t)(fy * 16 + ((moved & 1) ? 10 : -10));
+                            live.territory[fy * GRID_W + fx] = (uint8_t)nt;
+                            live.tribe_pop[dom_t]--;
+                            live.tribe_pop[nt]++;
+                            moved++;
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        // Pioneer push: nudge excess idle workers outward from crowded capitals
+        for (int t = 1; t <= MAX_TRIBES; t++) {
+            if (!live.tribe_active[t] || live.tribe_pop[t] < 14) continue;
+            int cx = live.tribe_cap_x[t], cy = live.tribe_cap_y[t];
+            int pushed = 0;
+            for (int id = 0; id < MAX_NPCS && pushed < 4; id++) {
+                if (!live.npc_alive[id] || live.npc_tribe[id] != (uint8_t)t) continue;
+                int tx = live.npc_x[id] >> 4, ty = live.npc_y[id] >> 4;
+                if (abs(tx - cx) <= 4 && abs(ty - cy) <= 4) {
+                    int px = (id & 1) ? 3 : -3;
+                    int py = (id & 2) ? 3 : -3;
+                    live.npc_vx[id] = (int8_t)px;
+                    live.npc_vy[id] = (int8_t)py;
+                    pushed++;
+                }
+            }
+        }
+    }
+
     unsigned vis_c = 0;
     int cam_px_x = cam_x * 8, cam_px_y = cam_y * 8;
     for (int i = 0; i < MAX_CARTS; i++) {
@@ -3543,7 +3633,7 @@ static void update_engineering_v7(uint32_t tick, int cam_x, int cam_y, unsigned 
 
 int main(void) {
     board_init(); setvbuf(stdout, NULL, _IONBF, 0);
-    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M3_PLY2D_V7\r\n");
+    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M3_PLY2D_V8\r\n");
     JSRuntime *runtime = JS_NewRuntime();
     if (!runtime) { printf("FAULT runtime allocation\r\n"); return 1; }
     JS_SetMemoryLimit(runtime, 96 * 1024 * 1024); JS_SetMaxStackSize(runtime, 512 * 1024);
@@ -3647,17 +3737,19 @@ int main(void) {
                     pop, year, tribes, vitality, total_stone_stock(),
                     g_bridge_count, ships_now, carts_now,
                     g_auto_cam, speed_idx, repro_locked, view_mode);
-                if (!is_paused && (tick == 60u || tick == 240u || tick == 600u || tick == 900u)) {
+                if (!is_paused && (tick == 60u || tick == 240u || tick == 600u || tick == 900u || tick == 1200u)) {
                     uint32_t vf = 0, vfull = 0, vdv = 0, vund = 0;
                     uint32_t pr = 0, pw = 0, pe = 0, px = 0, ph = 0, pwt = 0, pt = 0;
                     vdma_get_stats(&vf, &vfull, &vdv, &vund);
                     vdma_get_profile(&pr, &pw, &pe, &px, &ph, &pwt, &pt);
                     uint32_t fps_x10 = vdv ? (vf * 600u) / vdv : 0u;
-                    printf("M2 HUD STATS T=%lu VFRAMES=%lu FULL=%lu DVSYNC=%lu VDMA_FPS=%lu.%lu UND=%lu TO=%lu TUPD=%lu STN=%u BRG=%u SHP=%u DOCK=%u CRT=%u\r\n",
+                    printf("M2 HUD STATS T=%lu VFRAMES=%lu FULL=%lu DVSYNC=%lu VDMA_FPS=%lu.%lu UND=%lu TO=%lu TUPD=%lu STN=%u BRG=%u SHP=%u DOCK=%u CRT=%u TP=%d/%d/%d/%d/%d/%d\r\n",
                         (unsigned long)tick, (unsigned long)vf, (unsigned long)vfull,
                         (unsigned long)vdv, (unsigned long)(fps_x10 / 10u), (unsigned long)(fps_x10 % 10u),
                         (unsigned long)vund, (unsigned long)vdma_get_timeouts(), (unsigned long)pt,
-                        total_stone_stock(), g_bridge_count, ships_now, g_shipyard_count, carts_now);
+                        total_stone_stock(), g_bridge_count, ships_now, g_shipyard_count, carts_now,
+                        (int)live.tribe_pop[1], (int)live.tribe_pop[2], (int)live.tribe_pop[3],
+                        (int)live.tribe_pop[4], (int)live.tribe_pop[5], (int)live.tribe_pop[6]);
                     printf("VDMA PROF T=%lu WAIT=%lu REST=%lu WATER=%lu ENT=%lu WX=%lu HUD=%lu\r\n",
                         (unsigned long)tick, (unsigned long)pwt, (unsigned long)pr, (unsigned long)pw,
                         (unsigned long)pe, (unsigned long)px, (unsigned long)ph);

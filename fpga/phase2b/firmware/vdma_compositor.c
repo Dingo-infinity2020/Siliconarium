@@ -480,6 +480,33 @@ static inline uint16_t lift565_sun(uint16_t c) {
     return pack565(r, g, b);
 }
 
+static void blit_sprite_clip_subrect(uint16_t *fb, unsigned sprite_id, int ox, int oy,
+                                     unsigned tribe, int flip, int eclipse,
+                                     int clip_x0, int clip_y0, int clip_x1, int clip_y1) {
+    if (sprite_id >= 66u) return;
+    const SpriteDesc *s = &g_sdesc[sprite_id];
+    int sw = s->w, sh = s->h;
+    int x0 = ox - s->anchor_x;
+    int y0 = oy - s->anchor_y;
+    int rx0 = x0 < clip_x0 ? clip_x0 : x0;
+    int ry0 = y0 < clip_y0 ? clip_y0 : y0;
+    int rx1 = x0 + sw; if (rx1 > clip_x1) rx1 = clip_x1;
+    int ry1 = y0 + sh; if (ry1 > clip_y1) ry1 = clip_y1;
+    if (rx0 >= rx1 || ry0 >= ry1) return;
+    const uint8_t *src_base = g_spix + s->offset;
+    for (int py = ry0; py < ry1; py++) {
+        int sy = py - y0;
+        const uint8_t *row_src = src_base + sy * sw;
+        uint16_t *row_dst = fb + py * (int)VDMA_W;
+        for (int px = rx0; px < rx1; px++) {
+            int sx = flip ? (sw - 1 - (px - x0)) : (px - x0);
+            uint8_t c = row_src[sx];
+            if (c == 0xffu) continue;
+            row_dst[px] = resolve_px(c, tribe, eclipse);
+        }
+    }
+}
+
 static void draw_contact_shadow(uint16_t *fb, int ox, int oy, int half_w, int max_y, DirtyRect *expand) {
     // Soft elliptical SE-shifted ground contact shadow (tabletop diorama depth)
     int sx0 = ox - half_w + 1;
@@ -1071,9 +1098,9 @@ static void rebuild_base_layer(
                 sid = 18;
             }
             if (sid >= 0) {
-                // Bake soft directional contact shadow under static trees/buildings/World Tree
+                // Bake proportional contact shadow under grand multi-tile trees/buildings/World Tree
                 if (b != 1u && b != 4u && b != 8u && b != 11u) {
-                    int sw = (r == 5u) ? 7 : ((b != 0u) ? 5 : ((r == 1u && amt[ci] >= 10u) ? 5 : 4));
+                    int sw = (r == 5u) ? 12 : ((b == 33u || b == 6u || b == 10u || b == 12u || b == 13u || b == 16u) ? 10 : ((b != 0u) ? 7 : ((r == 1u && amt[ci] >= 10u) ? 7 : 5)));
                     draw_contact_shadow(fb, tx * 8 + 4 + jx, oy + jy, sw, HUD_Y, 0);
                 }
                 blit_sprite_clip(fb, (unsigned)sid, tx * 8 + 4 + jx, oy + jy, tribe, flip, 0, eclipse, HUD_Y, 0);
@@ -1497,7 +1524,44 @@ void vdma_render_world(
             // Gentle 1px walking/swimming bobbing on chibi NPCs & animals (merged inside same DirtyRect)
             int bob = (sp <= 15u || sp == 31u || sp == 32u) ? (int)(((tick >> ((sp >= 8u && sp <= 15u) ? 3 : 2)) + i) & 1u) : 0;
             blit_sprite_clip(fb, sp, sx, sy - bob, tribe, flip, flash, eclipse, HUD_Y, &dr);
+            // V8 Fast 2.5D Y-sort occlusion: re-blit overlapping tall trees/buildings south of entity
             if (dr.x1 > dr.x0 && dr.y1 > dr.y0) {
+                int ety = sy / 8;
+                int etx = sx / 8;
+                for (int oty = ety + 1; oty <= ety + 3 && oty < 43; oty++) {
+                    int owy = cam_y + oty;
+                    if (owy < 0 || owy >= GRID_H) continue;
+                    int ooy = oty * 8 + 7;
+                    for (int otx = etx - 1; otx <= etx + 1; otx++) {
+                        if (otx < 0 || otx >= 80) continue;
+                        int owx = cam_x + otx;
+                        if (owx < 0 || owx >= GRID_W) continue;
+                        unsigned oci = (unsigned)(owy * GRID_W + owx);
+                        uint8_t ob = bldg[oci], orv = res[oci];
+                        int osid = -1, oflip = 0, ojx = 0, ojy = 0;
+                        unsigned otr = owner[oci];
+                        if (ob != 0u && ob != 1u && ob != 4u && ob != 8u && ob != 11u) {
+                            osid = building_sprite_id(ob, frame);
+                        } else if (orv == 5u) {
+                            if (tree_stage == 0u) osid = 60;
+                            else if (tree_stage == 1u) osid = 61;
+                            else if (tree_stage == 2u) osid = frame ? 53 : 52;
+                            else if (tree_stage == 3u) osid = frame ? 63 : 62;
+                            else osid = frame ? 65 : 64;
+                            otr = 0u;
+                        } else if (orv == 1u && amt[oci] > 0u) {
+                            osid = tree_sprite_id(species[oci], amt[oci]);
+                            unsigned th = hash2d(owx + 3, owy + 13);
+                            oflip = (int)(th & 1u);
+                            ojx = (int)((th >> 1) % 5u) - 2;
+                            ojy = (int)((th >> 4) % 3u) - 1;
+                        }
+                        if (osid >= 0 && (ooy + ojy) > sy) {
+                            blit_sprite_clip_subrect(fb, (unsigned)osid, otx * 8 + 4 + ojx, ooy + ojy,
+                                                     otr, oflip, eclipse, dr.x0, dr.y0, dr.x1, dr.y1);
+                        }
+                    }
+                }
                 if (!did_full) dcache_flush_rect(back_addr, dr.x0, dr.y0, dr.x1, dr.y1);
                 if (new_cnt < MAX_RECTS) g_prev_rects[back_bank][new_cnt++] = dr;
             }

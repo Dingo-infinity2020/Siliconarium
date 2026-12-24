@@ -465,21 +465,48 @@ const SHIP_SPRITES = {
   ], SHIP_LEGEND),
 };
 
-// V5 Natural Tree Proportions (larger & fuller than V4 while keeping 8x10 chibi NPCs crisp)
+// V8 Grand Multi-Tile Scale: keep NPCs (8x10), children (6x8), animals (8x6..9x9) & ships (12x10) crisp,
+// while scaling trees & buildings to majestic multi-tile proportions.
 const TREE_RESIZE = {
-  19: [7, 9],    // treeSapling
-  42: [6, 8],    // treeSaplingMaple
-  43: [6, 8],    // treeSaplingBlossom
-  44: [6, 8],    // treeSaplingPine
-  20: [9, 12],   // treeOak
-  21: [9, 13],   // treePine
-  45: [10, 13],  // treeMaple
-  46: [9, 12],   // treeBlossom
-  47: [9, 12],   // treeShedding
-  48: [11, 15],  // treeOakAncient
-  49: [11, 16],  // treePineAncient
-  50: [12, 15],  // treeMapleAncient
-  51: [11, 15],  // treeBlossomAncient
+  19: [9, 12],   // treeSapling
+  42: [9, 12],   // treeSaplingMaple
+  43: [9, 12],   // treeSaplingBlossom
+  44: [9, 12],   // treeSaplingPine
+  20: [14, 19],  // treeOak
+  21: [13, 20],  // treePine
+  45: [15, 20],  // treeMaple
+  46: [14, 19],  // treeBlossom
+  47: [14, 18],  // treeShedding
+  48: [18, 24],  // treeOakAncient
+  49: [17, 25],  // treePineAncient
+  50: [18, 24],  // treeMapleAncient
+  51: [18, 24],  // treeBlossomAncient
+};
+
+const BUILDING_RESIZE = {
+  24: [14, 14],  // hut / totem
+  25: [15, 14],  // small house
+  26: [15, 16],  // house frame 0
+  27: [15, 16],  // house frame 1
+  28: [16, 16],  // workshop / tower
+  29: [20, 20],  // grand hall
+  30: [16, 18],  // temple / shrine
+  33: [26, 24],  // grand castle
+  34: [22, 20],  // arena 0
+  35: [22, 20],  // arena 1
+  36: [22, 20],  // theater 0
+  37: [22, 20],  // theater 1
+  52: [28, 28],  // world tree stage 2a
+  53: [28, 28],  // world tree stage 2b
+  55: [16, 16],  // hospital
+  56: [16, 16],  // library
+  57: [24, 20],  // colosseum 0
+  58: [24, 20],  // colosseum 1
+  59: [16, 16],  // dock / shipyard
+  62: [32, 32],  // world tree stage 3a
+  63: [32, 32],  // world tree stage 3b
+  64: [38, 36],  // world tree stage 4a
+  65: [38, 36],  // world tree stage 4b
 };
 
 const BUILDING_IDS = new Set([24, 25, 26, 27, 28, 29, 30, 33, 34, 35, 36, 37, 55, 56, 57, 58, 59]);
@@ -510,6 +537,29 @@ for (const s of spriteMeta) {
     const [dw, dh] = TREE_RESIZE[s.index];
     pix = downsampleSprite(pix, w, h, dw, dh, true);
     w = dw; h = dh; ax = Math.floor(w / 2); ay = h - 1;
+  } else if (s.index in BUILDING_RESIZE) {
+    const [dw, dh] = BUILDING_RESIZE[s.index];
+    pix = downsampleSprite(pix, w, h, dw, dh, false);
+    w = dw; h = dh; ax = Math.floor(w / 2); ay = h - 1;
+    // Apply directional NW-sun / SE-shadow shading & emissive warm windows
+    if (SHADED_SPRITE_IDS.has(s.index)) {
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const p = y * w + x;
+          const c = pix[p];
+          if (c === 0xff || c >= 0xf0 || c >= 32) continue;
+          if (c === 0 || c === 22 || c === 23 || c === 31) continue;
+          const nwScore = (1 - x / Math.max(1, w - 1)) * 0.5 + (1 - y / Math.max(1, h - 1)) * 0.5;
+          if (nwScore >= 0.68) pix[p] = 32 + c;
+          else if (nwScore <= 0.30) pix[p] = 64 + c;
+        }
+      }
+    }
+    if (BUILDING_IDS.has(s.index)) {
+      for (let i = 0; i < pix.length; i++) {
+        if (pix[i] === 22 || pix[i] === 23) pix[i] = 149;
+      }
+    }
   } else {
     // Preserve directional NW-sun / SE-shadow shading on buildings, World Tree & rocks
     if (SHADED_SPRITE_IDS.has(s.index)) {
