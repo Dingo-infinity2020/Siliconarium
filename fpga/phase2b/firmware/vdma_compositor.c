@@ -135,13 +135,15 @@ static uint32_t g_prof_ent = 0;
 static uint32_t g_prof_wx = 0;
 static uint32_t g_prof_hud = 0;
 static uint32_t g_prof_wait = 0;
+static uint32_t g_prof_rebuild = 0;
 static uint32_t g_prof_tile_upd = 0;
 
+/* V27: true non-wrapping 60Hz vsync counter (wraps every ~18.2 min, zero 15-bit wrap distortion) */
 static inline uint32_t prof_ticks_now(void) {
-    return (((volatile uint32_t *)0x40610000u)[1] >> 16) & 0x7fffu;
+    return (*(volatile uint32_t *)0x40620004u) >> 16;
 }
 static inline uint32_t prof_delta(uint32_t t0, uint32_t t1) {
-    return (t1 - t0) & 0x7fffu;
+    return (t1 - t0) & 0xffffu;
 }
 static inline void tile_dirty_set(unsigned bank, unsigned idx) {
     g_tile_dirty_bits[bank][idx >> 5] |= (1u << (idx & 31u));
@@ -171,13 +173,17 @@ static inline uint16_t eclipse_remap_565(uint8_t idx, uint16_t c) {
     }
 }
 
-static inline void dcache_flush_range(uint32_t addr, uint32_t bytes) {
+static inline void dcache_flush_range_nombar(uint32_t addr, uint32_t bytes) {
     if (bytes == 0u) return;
     uint32_t start = addr & ~31u;
     uint32_t end = (addr + bytes + 31u) & ~31u;
     for (uint32_t p = start; p < end; p += 16u) {
         __asm__ volatile("wdc.flush %0, r0" :: "r"(p) : "memory");
     }
+}
+
+static inline void dcache_flush_range(uint32_t addr, uint32_t bytes) {
+    dcache_flush_range_nombar(addr, bytes);
     __asm__ volatile("mbar 0" ::: "memory");
 }
 
@@ -190,8 +196,9 @@ static void dcache_flush_rect(uint32_t fb_base, int x0, int y0, int x1, int y1) 
     uint32_t row_bytes = (uint32_t)(x1 - x0) * 2u;
     for (int y = y0; y < y1; y++) {
         uint32_t row_addr = fb_base + (uint32_t)(y * (int)VDMA_W + x0) * 2u;
-        dcache_flush_range(row_addr, row_bytes);
+        dcache_flush_range_nombar(row_addr, row_bytes);
     }
+    __asm__ volatile("mbar 0" ::: "memory");
 }
 
 static void copy_rect_from_base(uint16_t *dst_fb, const uint16_t *src_fb,
@@ -386,7 +393,7 @@ int vdma_atlas_init(void) {
     g_vdma_timeouts = 0;
     g_vdma_frames = 0;
     g_vdma_full_frames = 0;
-    g_prof_restore = g_prof_water = g_prof_ent = g_prof_wx = g_prof_hud = g_prof_wait = g_prof_tile_upd = 0;
+    g_prof_restore = g_prof_water = g_prof_ent = g_prof_wx = g_prof_hud = g_prof_wait = g_prof_rebuild = g_prof_tile_upd = 0;
     g_atlas_ok = 1;
     return 1;
 }
@@ -419,6 +426,10 @@ void vdma_get_profile(uint32_t *out_rest, uint32_t *out_water, uint32_t *out_ent
     *out_hud = g_prof_hud;
     *out_wait = g_prof_wait;
     *out_tupd = g_prof_tile_upd;
+}
+
+uint32_t vdma_get_rebuild_prof(void) {
+    return g_prof_rebuild;
 }
 
 void vdma_reset_sync(void) {
@@ -1853,7 +1864,8 @@ void vdma_render_world(
 
     if (g_vdma_frames == 0u) g_vdma_vsync_start = (st >> 16) & 0xffffu;
 
-    int wx_changed = (whash != g_base_weather_hash) && ((tick - g_last_full_tick) >= 96u);
+    /* V27: avoid ~970ms full-screen rebuild every 96 ticks solely for minor weather churn */
+    int wx_changed = (whash != g_base_weather_hash) && ((tick - g_last_full_tick) >= 480u);
     int need_rebuild = !g_base_valid || (view_mode != g_base_view) || (eclipse != g_base_eclipse) ||
                        (tod != g_base_tod) || wx_changed ||
                        (!is_global && ((cam_x != g_base_cam_x) || (cam_y != g_base_cam_y) || (tree_stage != g_base_tree_stage)));
@@ -1861,12 +1873,14 @@ void vdma_render_world(
      * Ocean stays calm & razor-stable while ships, wakes, fish, NPCs, carts, bubbles & kites animate crisply. */
     int water_step = 0;
     if (need_rebuild) {
+        uint32_t tpr0 = prof_ticks_now();
         if (is_global) {
             rebuild_global_layer(terrain, res, amt, bldg, owner, territory, wphase, eclipse, view_mode);
         } else {
             rebuild_base_layer(terrain, res, amt, species, bldg, owner, farm_growth, territory, weather,
                                quarry, cam_x, cam_y, tree_stage, frame, wphase, eclipse, view_mode);
         }
+        g_prof_rebuild += prof_delta(tpr0, prof_ticks_now());
         g_base_tod = tod;
         g_base_weather_hash = whash;
         g_base_wstep = wstep;
@@ -1887,7 +1901,9 @@ void vdma_render_world(
 
     int did_full = g_bank_dirty_full[back_bank];
     if (did_full) {
+        uint32_t tpm0 = prof_ticks_now();
         memcpy(fb, base_fb, (size_t)VDMA_W * (size_t)HUD_Y * 2u);
+        g_prof_rebuild += prof_delta(tpm0, prof_ticks_now());
         g_bank_dirty_full[back_bank] = 0;
         g_water_band_dirty[back_bank] = 0;
         tile_dirty_clear_bank(back_bank);
@@ -1926,10 +1942,10 @@ void vdma_render_world(
                 }
             }
         } else {
-            // 2. Phase 2 fast dirty-tile sync: half-frame row interleave + word-skip dirty bits!
+            // 2. V27 fast dirty-tile sync: quarter-frame row interleave + word-skip dirty bits!
             g_water_band_dirty[back_bank] = 0;
-            int row_parity = (int)(g_vdma_frames & 1u);
-            for (int ty = row_parity; ty < VIS_ROWS; ty += 2) {
+            int row_parity = (int)(g_vdma_frames & 3u);
+            for (int ty = row_parity; ty < VIS_ROWS; ty += 4) {
                 int wy = cam_y + ty;
                 if (wy >= GRID_H) break;
                 int y0 = row_sy(ty);
@@ -1992,8 +2008,20 @@ void vdma_render_world(
                             blit_sprite_clip((uint16_t *)BASE_FB, (unsigned)sid, tx * 8 + 4 + jx, oy, tr, flip, 0, eclipse, HUD_Y, 0);
                         }
                         if (sid == 33 || rv == 5) {
-                            g_bank_dirty_full[0] = 1;
-                            g_bank_dirty_full[1] = 1;
+                            /* V27: flush only local Castle / World Tree bounding box instead of nuking BOTH 437KB banks */
+                            int bx0 = (tx > 3 ? tx - 3 : 0) * 8;
+                            int by0 = row_sy(ty > 4 ? ty - 4 : 0) - 16; if (by0 < 0) by0 = 0;
+                            int bx1 = (tx + 4 < 80 ? tx + 4 : 80) * 8;
+                            int by1 = row_sy(ty + 1 < VIS_ROWS ? ty + 1 : VIS_ROWS); if (by1 > HUD_Y) by1 = HUD_Y;
+                            copy_rect_from_base(fb, base_fb, bx0, by0, bx1, by1);
+                            dcache_flush_rect(back_addr, bx0, by0, bx1, by1);
+                            for (int dty = -4; dty <= 0; dty++) {
+                                int ny = ty + dty; if (ny < 0 || ny >= VIS_ROWS) continue;
+                                for (int dtx = -3; dtx <= 3; dtx++) {
+                                    int nx = tx + dtx; if (nx < 0 || nx >= 80) continue;
+                                    tile_dirty_set(active_bank, (unsigned)(ny * 80 + nx));
+                                }
+                            }
                         } else if (bv != 0u && bv != 1u && bv != 4u && bv != 8u && bv != 11u) {
                             int bx0 = (tx > 0 ? tx - 1 : 0) * 8;
                             int by0 = row_sy(ty > 2 ? ty - 2 : 0) - 12; if (by0 < 0) by0 = 0;

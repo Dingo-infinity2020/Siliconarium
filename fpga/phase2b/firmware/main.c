@@ -54,6 +54,7 @@ extern uint32_t vdma_get_timeouts(void);
 extern void vdma_get_stats(uint32_t *out_frames, uint32_t *out_full, uint32_t *out_dvsync, uint32_t *out_und);
 extern void vdma_get_profile(uint32_t *out_rest, uint32_t *out_water, uint32_t *out_ent,
                              uint32_t *out_wx, uint32_t *out_hud, uint32_t *out_wait, uint32_t *out_tupd);
+extern uint32_t vdma_get_rebuild_prof(void);
 extern void vdma_render_world(
     const uint8_t *terrain, const uint8_t *res, const uint8_t *amt,
     const uint8_t *species, const uint8_t *bldg, const uint8_t *owner,
@@ -4434,7 +4435,7 @@ static void update_eco_and_awakening_v18(uint32_t tick, unsigned pop) {
 
 int main(void) {
     board_init(); setvbuf(stdout, NULL, _IONBF, 0);
-    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M3_PLY2D_V26\r\n");
+    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M3_PLY2D_V27\r\n");
     JSRuntime *runtime = JS_NewRuntime();
     if (!runtime) { printf("FAULT runtime allocation\r\n"); return 1; }
     JS_SetMemoryLimit(runtime, 96 * 1024 * 1024); JS_SetMaxStackSize(runtime, 512 * 1024);
@@ -4509,7 +4510,7 @@ int main(void) {
     unsigned speed_idx = 0;
     int repro_locked = 0;
     int pause_dirty = 1;
-    static uint32_t p_vis = 0, p_eng = 0, p_v9 = 0, p_vdma = 0, p_step = 0;
+    static uint32_t p_vis = 0, p_eng = 0, p_v9 = 0, p_vdma = 0, p_step = 0, p_uart = 0;
     static unsigned s_cart_vis = 0, s_bub_vis = 0, s_kite_vis = 0;
     for (;;) {
         uint32_t tick = field_atom(ctx, world, atoms.tick);
@@ -4520,35 +4521,39 @@ int main(void) {
         unsigned tribes = field_atom(ctx, world, atoms.activeTribeCount);
         int is_paused = (speed_steps[speed_idx] == 0);
         int do_render = (!is_paused || pause_dirty);
-        int need_log = do_render && (tick <= 1 || tick % 5 == 0);
+        /* V27: relax COM3 UART logging to every 30 ticks (keep boot & key changes) */
+        int need_log = do_render && (tick <= 1 || tick % 30 == 0);
         uint32_t full_hash = 0, map_hash = 0;
         if (need_log) {
+            uint32_t ut0 = (*(volatile uint32_t *)0x40620004u) >> 16;
             project_and_publish(ctx, world, tick, pop, year, stage, vitality, 1, &full_hash, &map_hash);
+            uint32_t ut1 = (*(volatile uint32_t *)0x40620004u) >> 16;
+            p_uart += (ut1 - ut0) & 0xffffu;
         }
         if (do_render) {
-            /* V26 Fast Path: interleave VIS (even ticks), V9 (even ticks), ENG (every 4 ticks) */
-            uint32_t mt0 = (((volatile uint32_t *)0x40610000u)[1] >> 16) & 0x7fffu;
+            /* V27: true non-wrapping 60Hz vsync_cnt profiler (0x40620004 >> 16) */
+            uint32_t mt0 = (*(volatile uint32_t *)0x40620004u) >> 16;
             if (tick <= 1u || (tick & 1u) == 0u || pause_dirty) {
                 send_visual_frame(ctx, world, tick, 0);
             }
-            uint32_t mt1 = (((volatile uint32_t *)0x40610000u)[1] >> 16) & 0x7fffu;
-            p_vis += (mt1 - mt0) & 0x7fffu;
+            uint32_t mt1 = (*(volatile uint32_t *)0x40620004u) >> 16;
+            p_vis += (mt1 - mt0) & 0xffffu;
             if (g_m2_active) {
                 unsigned l_flash = 0, l_zone = 0;
                 if (tick == 0u || (tick & 7u) == 0u) {
                     l_flash = field_atom(ctx, world, atoms.lightningFlash);
                     l_zone = (unsigned)i32_atom(ctx, world, atoms.lightningZone);
                 }
-                uint32_t mt2 = (((volatile uint32_t *)0x40610000u)[1] >> 16) & 0x7fffu;
+                uint32_t mt2 = (*(volatile uint32_t *)0x40620004u) >> 16;
                 if (tick == 0u || (tick & 3u) == 0u) {
                     update_engineering_v7(tick, g_last_cam_x, g_last_cam_y, &s_cart_vis);
                 }
-                uint32_t mt3 = (((volatile uint32_t *)0x40610000u)[1] >> 16) & 0x7fffu;
+                uint32_t mt3 = (*(volatile uint32_t *)0x40620004u) >> 16;
                 if (tick == 0u || (tick & 1u) == 0u) {
                     update_v9_ai_and_bubbles(tick, g_last_cam_x, g_last_cam_y, stage, &s_bub_vis, &s_kite_vis);
                 }
                 update_eco_and_awakening_v18(tick, pop);
-                uint32_t mt4 = (((volatile uint32_t *)0x40610000u)[1] >> 16) & 0x7fffu;
+                uint32_t mt4 = (*(volatile uint32_t *)0x40620004u) >> 16;
                 unsigned ships_now = total_ships_alive();
                 unsigned carts_now = total_carts_alive();
                 vdma_render_world(
@@ -4565,16 +4570,31 @@ int main(void) {
                     pop, year, tribes, vitality, total_stone_stock(),
                     g_bridge_count, ships_now, carts_now,
                     g_auto_cam, speed_idx, repro_locked, view_mode);
-                uint32_t mt5 = (((volatile uint32_t *)0x40610000u)[1] >> 16) & 0x7fffu;
-                p_eng  += (mt3 - mt2) & 0x7fffu;
-                p_v9   += (mt4 - mt3) & 0x7fffu;
-                p_vdma += (mt5 - mt4) & 0x7fffu;
+                uint32_t mt5 = (*(volatile uint32_t *)0x40620004u) >> 16;
+                p_eng  += (mt3 - mt2) & 0xffffu;
+                p_v9   += (mt4 - mt3) & 0xffffu;
+                p_vdma += (mt5 - mt4) & 0xffffu;
                 if (!is_paused && (tick == 60u || tick == 240u || tick == 600u || tick == 900u || tick == 1200u)) {
                     uint32_t vf = 0, vfull = 0, vdv = 0, vund = 0;
                     uint32_t pr = 0, pw = 0, pe = 0, px = 0, ph = 0, pwt = 0, pt = 0;
                     vdma_get_stats(&vf, &vfull, &vdv, &vund);
                     vdma_get_profile(&pr, &pw, &pe, &px, &ph, &pwt, &pt);
                     uint32_t fps_x10 = vdv ? (vf * 600u) / vdv : 0u;
+                    uint32_t dn = vf ? vf : 1u;
+                    uint32_t ms_vis  = (p_vis  * 500u) / (3u * dn);
+                    uint32_t ms_eng  = (p_eng  * 500u) / (3u * dn);
+                    uint32_t ms_v9   = (p_v9   * 500u) / (3u * dn);
+                    uint32_t ms_vdma = (p_vdma * 500u) / (3u * dn);
+                    uint32_t ms_step = (p_step * 500u) / (3u * dn);
+                    uint32_t ms_uart = (p_uart * 500u) / (3u * dn);
+                    uint32_t msw_wt  = (pwt    * 500u) / (3u * dn);
+                    uint32_t msw_rs  = (pr     * 500u) / (3u * dn);
+                    uint32_t msw_wa  = (pw     * 500u) / (3u * dn);
+                    uint32_t msw_en  = (pe     * 500u) / (3u * dn);
+                    uint32_t msw_wx  = (px     * 500u) / (3u * dn);
+                    uint32_t msw_hd  = (ph     * 500u) / (3u * dn);
+                    uint32_t prb     = vdma_get_rebuild_prof();
+                    uint32_t msw_rb  = (prb    * 500u) / (3u * dn);
                     printf("M2 HUD STATS T=%lu VFRAMES=%lu FULL=%lu DVSYNC=%lu VDMA_FPS=%lu.%lu UND=%lu TO=%lu VDMA_SR=%08lX TUPD=%lu STN=%u BRG=%u SHP=%u DOCK=%u CRT=%u TP=%d/%d/%d/%d/%d/%d\r\n",
                         (unsigned long)tick, (unsigned long)vf, (unsigned long)vfull,
                         (unsigned long)vdv, (unsigned long)(fps_x10 / 10u), (unsigned long)(fps_x10 % 10u),
@@ -4583,12 +4603,23 @@ int main(void) {
                         total_stone_stock(), g_bridge_count, ships_now, g_shipyard_count, carts_now,
                         (int)live.tribe_pop[1], (int)live.tribe_pop[2], (int)live.tribe_pop[3],
                         (int)live.tribe_pop[4], (int)live.tribe_pop[5], (int)live.tribe_pop[6]);
-                    printf("VDMA PROF T=%lu WAIT=%lu REST=%lu WATER=%lu ENT=%lu WX=%lu HUD=%lu\r\n",
-                        (unsigned long)tick, (unsigned long)pwt, (unsigned long)pr, (unsigned long)pw,
-                        (unsigned long)pe, (unsigned long)px, (unsigned long)ph);
-                    printf("MAIN PROF T=%lu VIS=%lu ENG=%lu V9=%lu VDMA=%lu STEP=%lu\r\n",
-                        (unsigned long)tick, (unsigned long)p_vis, (unsigned long)p_eng,
-                        (unsigned long)p_v9, (unsigned long)p_vdma, (unsigned long)p_step);
+                    printf("VDMA PROF_VS T=%lu REBLD=%lu(%lu.%lums) WAIT=%lu(%lu.%lums) REST=%lu(%lu.%lums) WATER=%lu(%lu.%lums) ENT=%lu(%lu.%lums) WX=%lu(%lu.%lums) HUD=%lu(%lu.%lums)\r\n",
+                        (unsigned long)tick,
+                        (unsigned long)prb, (unsigned long)(msw_rb/10u), (unsigned long)(msw_rb%10u),
+                        (unsigned long)pwt, (unsigned long)(msw_wt/10u), (unsigned long)(msw_wt%10u),
+                        (unsigned long)pr,  (unsigned long)(msw_rs/10u), (unsigned long)(msw_rs%10u),
+                        (unsigned long)pw,  (unsigned long)(msw_wa/10u), (unsigned long)(msw_wa%10u),
+                        (unsigned long)pe,  (unsigned long)(msw_en/10u), (unsigned long)(msw_en%10u),
+                        (unsigned long)px,  (unsigned long)(msw_wx/10u), (unsigned long)(msw_wx%10u),
+                        (unsigned long)ph,  (unsigned long)(msw_hd/10u), (unsigned long)(msw_hd%10u));
+                    printf("MAIN PROF_VS T=%lu VIS=%lu(%lu.%lums) ENG=%lu(%lu.%lums) V9=%lu(%lu.%lums) VDMA=%lu(%lu.%lums) STEP=%lu(%lu.%lums) UART=%lu(%lu.%lums)\r\n",
+                        (unsigned long)tick,
+                        (unsigned long)p_vis,  (unsigned long)(ms_vis/10u),  (unsigned long)(ms_vis%10u),
+                        (unsigned long)p_eng,  (unsigned long)(ms_eng/10u),  (unsigned long)(ms_eng%10u),
+                        (unsigned long)p_v9,   (unsigned long)(ms_v9/10u),   (unsigned long)(ms_v9%10u),
+                        (unsigned long)p_vdma, (unsigned long)(ms_vdma/10u), (unsigned long)(ms_vdma%10u),
+                        (unsigned long)p_step, (unsigned long)(ms_step/10u), (unsigned long)(ms_step%10u),
+                        (unsigned long)p_uart, (unsigned long)(ms_uart/10u), (unsigned long)(ms_uart%10u));
                     printf("V9 STATS T=%lu SEA=%u PEAK=%u REUNION=%u BUB=%u/%u/%u/%u/%u/%u/%u/%u/%u/%u\r\n",
                         (unsigned long)tick, g_seen_sea_count, g_seen_peak_count, g_dog_reunion_count,
                         g_bub_total[BUB_SCHISM], g_bub_total[BUB_BRIDGE], g_bub_total[BUB_DOCK],
@@ -4624,8 +4655,11 @@ int main(void) {
             if (is_paused) pause_dirty = 0;
         }
         if (need_log) {
+            uint32_t ut2 = (*(volatile uint32_t *)0x40620004u) >> 16;
             printf("SILICONARIUM FPGA T=%lu C=%08lX H=%08lX P=%u Y=%u A=%u S=%u V=%u\r\n",
                 (unsigned long)tick, (unsigned long)full_hash, (unsigned long)map_hash, pop, year, tribes, stage, vitality);
+            uint32_t ut3 = (*(volatile uint32_t *)0x40620004u) >> 16;
+            p_uart += (ut3 - ut2) & 0xffffu;
         }
 
         uint32_t st_now = map_status_read();
@@ -4709,13 +4743,18 @@ int main(void) {
             continue;
         }
         for (unsigned s = 0; s < steps; s++) {
-            uint32_t st0 = (((volatile uint32_t *)0x40610000u)[1] >> 16) & 0x7fffu;
+            uint32_t st0 = (*(volatile uint32_t *)0x40620004u) >> 16;
             step_tick_c(ctx, world);
-            uint32_t st1 = (((volatile uint32_t *)0x40610000u)[1] >> 16) & 0x7fffu;
-            p_step += (st1 - st0) & 0x7fffu;
+            uint32_t st1 = (*(volatile uint32_t *)0x40620004u) >> 16;
+            p_step += (st1 - st0) & 0xffffu;
             uint32_t next_tick = tick + s + 1u;
-            printf("TICK %lu\r\n", (unsigned long)next_tick);
-            if (next_tick % 5 == 0) break;
+            if (next_tick <= 2u || (next_tick % 30u) == 0u) {
+                uint32_t ut4 = (*(volatile uint32_t *)0x40620004u) >> 16;
+                printf("TICK %lu\r\n", (unsigned long)next_tick);
+                uint32_t ut5 = (*(volatile uint32_t *)0x40620004u) >> 16;
+                p_uart += (ut5 - ut4) & 0xffffu;
+            }
+            if ((next_tick % 30u) == 0u) break;
         }
     }
 }
