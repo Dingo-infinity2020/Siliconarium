@@ -1069,12 +1069,20 @@ static void draw_terrain_cell_to_base(uint16_t *fb, uint32_t *fb32, const uint16
                     }
                 }
             }
-            // V18 Strong 3D Diorama Relief: 3px rocky south cliff skirt + sunlit NW ridge + contour lines
+            // V19 Strong 3D Diorama Relief: cliff-bottom AO shadow + 3px rocky south cliff skirt + sunlit NW ridge
             uint16_t contour = pal[112];
-            uint16_t cliff_d = pack565(6, 10, 8);
+            uint16_t cliff_d = pack565(4, 7, 6);
             uint16_t cliff_m = pal[113];
-            uint16_t ridge_h = pack565(29, 58, 22);
-            if (wy > 0 && elev_band(e_n) < b_c) {
+            uint16_t ridge_h = pack565(30, 61, 24);
+            if (wy > 0 && elev_band(e_n) > b_c) {
+                /* Deep cliff-bottom ambient occlusion cast onto lower tile south of cliff */
+                uint16_t *ao0 = fb + base_row * (int)VDMA_W + bx;
+                for (int c = 0; c < 8; c++) ao0[c] = shadow565_soft(ao0[c]);
+                if (max_r > 1 && (int)elev_band(e_n) - (int)b_c >= 2) {
+                    uint16_t *ao1 = fb + (base_row + 1) * (int)VDMA_W + bx;
+                    for (int c = 0; c < 8; c++) ao1[c] = blend565_50(ao1[c], cliff_d);
+                }
+            } else if (wy > 0 && elev_band(e_n) < b_c) {
                 uint16_t *top = fb + base_row * (int)VDMA_W + bx;
                 for (int c = 0; c < 8; c++) top[c] = blend565_50(top[c], ridge_h);
             } else if (wy > 0 && elev_band(e_n) != b_c) {

@@ -4170,6 +4170,8 @@ static const char *const g_era_names[5] = { "GROWTH", "CRISIS", "AWAKENING", "RE
 static unsigned g_eco_score = 82u;
 static unsigned g_era = ERA_GROWTH;
 static unsigned g_eco_collapse_ticks = 0u;
+static unsigned g_eco_crisis_ticks = 0u;
+static unsigned g_eco_renew_ticks = 0u;
 static unsigned g_replant_cnt = 0u;
 static uint8_t  g_awak_role[MAX_NPCS];
 static unsigned g_awak_cnt[AWAK_COUNT];
@@ -4179,6 +4181,8 @@ static void update_eco_and_awakening_v18(uint32_t tick, unsigned pop) {
         g_eco_score = 82u;
         g_era = ERA_GROWTH;
         g_eco_collapse_ticks = 0u;
+        g_eco_crisis_ticks = 0u;
+        g_eco_renew_ticks = 0u;
         g_replant_cnt = 0u;
         memset(g_awak_role, 0, sizeof(g_awak_role));
         memset(g_awak_cnt, 0, sizeof(g_awak_cnt));
@@ -4197,14 +4201,24 @@ static void update_eco_and_awakening_v18(uint32_t tick, unsigned pop) {
     if (eco > 100) eco = 100;
     g_eco_score = (unsigned)eco;
 
-    /* State machine: GROWTH -> CRISIS -> AWAKENING -> (RENEWAL | COLLAPSE) */
-    if (g_era == ERA_GROWTH && (g_eco_score < 68u || trees < 1010u || tick >= 180u)) {
-        g_era = ERA_CRISIS;
-    }
-    if (g_era == ERA_CRISIS && (g_eco_score < 62u || trees < 990u || tick >= 240u)) {
-        g_era = ERA_AWAKENING;
-    }
-    if (g_era == ERA_AWAKENING) {
+    /* V19 Long-arc state machine: GROWTH -> CRISIS -> AWAKENING -> (RENEWAL | COLLAPSE) */
+    if (g_era == ERA_GROWTH) {
+        if (tick >= 300u && (g_eco_score < 66u || trees < 1015u || houses >= 5u)) {
+            g_era = ERA_CRISIS;
+            g_eco_crisis_ticks = 0u;
+        } else if (tick >= 540u && g_eco_score < 74u) {
+            g_era = ERA_CRISIS;
+            g_eco_crisis_ticks = 0u;
+        }
+    } else if (g_era == ERA_CRISIS) {
+        g_eco_crisis_ticks += 16u;
+        if ((g_eco_crisis_ticks >= 160u && (g_eco_score < 68u || trees < 1010u || tick >= 480u)) ||
+            (g_eco_score < 48u && g_eco_crisis_ticks >= 64u)) {
+            g_era = ERA_AWAKENING;
+            g_eco_renew_ticks = 0u;
+            g_eco_collapse_ticks = 0u;
+        }
+    } else if (g_era == ERA_AWAKENING) {
         /* Appoint living NPCs across all 12 distinct thinker/conservationist roles */
         for (unsigned id = 0u; id < MAX_NPCS; id++) {
             if (!live.npc_alive[id]) continue;
@@ -4232,12 +4246,16 @@ static void update_eco_and_awakening_v18(uint32_t tick, unsigned pop) {
                 }
             }
         }
-        if (g_replant_cnt >= 20u && g_eco_score >= 60u) {
-            g_era = ERA_RENEWAL;
-        } else if (g_eco_score <= 15u) {
+        if (g_replant_cnt >= 32u && g_eco_score >= 64u) {
+            g_eco_renew_ticks += 16u;
+            g_eco_collapse_ticks = 0u;
+            if (g_eco_renew_ticks >= 120u) g_era = ERA_RENEWAL;
+        } else if (g_eco_score <= 22u) {
             g_eco_collapse_ticks += 16u;
-            if (g_eco_collapse_ticks >= 80u) g_era = ERA_COLLAPSE;
+            g_eco_renew_ticks = 0u;
+            if (g_eco_collapse_ticks >= 160u) g_era = ERA_COLLAPSE;
         } else {
+            g_eco_renew_ticks = 0u;
             g_eco_collapse_ticks = 0u;
         }
     }
@@ -4246,7 +4264,7 @@ static void update_eco_and_awakening_v18(uint32_t tick, unsigned pop) {
 
 int main(void) {
     board_init(); setvbuf(stdout, NULL, _IONBF, 0);
-    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M3_PLY2D_V18\r\n");
+    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M3_PLY2D_V19\r\n");
     JSRuntime *runtime = JS_NewRuntime();
     if (!runtime) { printf("FAULT runtime allocation\r\n"); return 1; }
     JS_SetMemoryLimit(runtime, 96 * 1024 * 1024); JS_SetMaxStackSize(runtime, 512 * 1024);
@@ -4405,7 +4423,7 @@ int main(void) {
                         (unsigned long)tick, (unsigned long)g_mass_init, (unsigned long)g_mass_dug,
                         (unsigned long)g_mass_recl, (unsigned long)g_mass_pool, (unsigned long)(compute_world_mass() + g_mass_pool),
                         g_trees_felled, g_pred_count, g_meat_count, g_war_count, total_trees, total_houses);
-                    printf("V18 ECO T=%lu ECO=%u ERA=%s REPLANT=%u AWAK=%u/%u/%u/%u/%u/%u/%u/%u/%u/%u/%u/%u\r\n",
+                    printf("V19 ECO T=%lu ECO=%u ERA=%s REPLANT=%u AWAK=%u/%u/%u/%u/%u/%u/%u/%u/%u/%u/%u/%u\r\n",
                         (unsigned long)tick, g_eco_score, g_era_names[g_era], g_replant_cnt,
                         g_awak_cnt[0], g_awak_cnt[1], g_awak_cnt[2], g_awak_cnt[3],
                         g_awak_cnt[4], g_awak_cnt[5], g_awak_cnt[6], g_awak_cnt[7],
