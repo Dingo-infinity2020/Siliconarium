@@ -125,9 +125,9 @@ export function bakeVoxelSprite(grid, opts) {
   const pixels = new Array(w * h).fill(0xff);
   const zbuf = new Array(w * h).fill(-1e9);
 
-  // Collect & sort voxels back-to-front by depth (x + y, then z)
+  // Collect & sort voxels back-to-front by depth (y axis: back -Y to front +Y, then bottom-to-top z)
   const voxels = Array.from(grid.cells.values());
-  voxels.sort((a, b) => (a.x + a.y) - (b.x + b.y) || a.z - b.z);
+  voxels.sort((a, b) => a.y - b.y || a.z - b.z || a.x - b.x);
 
   const plot = (px, py, depth, color) => {
     const ix = Math.round(px), iy = Math.round(py);
@@ -142,43 +142,45 @@ export function bakeVoxelSprite(grid, opts) {
   for (const v of voxels) {
     const { x, y, z, mat } = v;
     const openTop   = !grid.has(x, y, z + 1);
-    const openLeft  = !grid.has(x, y + 1, z); // +y faces bottom-left in iso
-    const openRight = !grid.has(x + 1, y, z); // +x faces bottom-right in iso
-    if (!openTop && !openLeft && !openRight) continue;
+    const openFront = !grid.has(x, y + 1, z); // +y faces straight south (camera-facing wall!)
+    const openLeft  = !grid.has(x - 1, y, z); // -x subtle warm side rim
+    const openRight = !grid.has(x + 1, y, z); // +x subtle cool side rim
+    if (!openTop && !openFront && !openLeft && !openRight) continue;
 
-    // Oblique 3/4 isometric screen position of voxel center
-    const sx = cx + (x - y) * sxScale;
-    const sy = cy + (x + y) * syScale - z * szScale;
-    const depth = (x + y) * 10 + z * 0.5;
+    // 0-degree Axis-Aligned 3/4 Oblique Top-Down Projection (matches orthogonal 8x8 world grid!)
+    const sx = cx + x * sxScale;
+    const sy = cy + y * syScale - z * szScale;
+    const depth = y * 10 + z * 0.5;
 
-    // Simple neighbor AO: check if tucked against taller/neighboring blocks
+    // Neighbor AO: darken roof creases, inner corners & foundation contacts
     const occTop = (grid.has(x - 1, y, z + 1) ? 1 : 0) + (grid.has(x, y - 1, z + 1) ? 1 : 0);
-    const occBase = (z === 0 && (grid.has(x - 1, y, 0) || grid.has(x, y - 1, 0))) ? 1 : 0;
+    const occBase = (z === 0 && (grid.has(x, y - 1, 0) || grid.has(x + 1, y, 0))) ? 1 : 0;
 
     let topCol = mat.top;
-    let leftCol = mat.left;
-    let rightCol = mat.right;
+    let frontCol = (x <= 0) ? mat.left : mat.right; // gentle NW warm -> SE cool across front plane
+    let sideCol = mat.right;
     if (!mat.emissive && !mat.raw) {
       if (occTop >= 2) topCol = mat.ao;
       else if (occTop === 1) topCol = mat.left;
       if (occBase && z === 0) {
-        leftCol = mat.ao;
-        rightCol = mat.ao;
+        frontCol = mat.ao;
+        sideCol = mat.ao;
       }
     }
 
-    // Paint small crisp 2px voxel footprint covering all 3 visible faces
     if (openTop) {
-      plot(sx, sy - 0.5, depth + 0.3, topCol);
-      plot(sx + 0.5, sy - 0.5, depth + 0.25, topCol);
+      plot(sx, sy - 0.5, depth + 0.35, topCol);
+      plot(sx + 0.5, sy - 0.5, depth + 0.30, topCol);
     }
-    if (openLeft) {
-      plot(sx - 0.3, sy + 0.3, depth + 0.2, leftCol);
-      plot(sx - 0.3, sy + 0.8, depth + 0.15, leftCol);
+    if (openFront) {
+      plot(sx, sy + 0.35, depth + 0.25, frontCol);
+      plot(sx + 0.5, sy + 0.35, depth + 0.20, frontCol);
     }
-    if (openRight) {
-      plot(sx + 0.5, sy + 0.3, depth + 0.18, rightCol);
-      plot(sx + 0.5, sy + 0.8, depth + 0.12, rightCol);
+    if (openRight && x > 0) {
+      plot(sx + 0.65, sy + 0.1, depth + 0.12, sideCol);
+    }
+    if (openLeft && x < 0) {
+      plot(sx - 0.45, sy + 0.1, depth + 0.14, mat.left);
     }
   }
 
@@ -428,18 +430,40 @@ export function buildIsoPine() {
   return bakeVoxelSprite(g, { w: 17, h: 24, cx: 8.5, cy: 18.2, sxScale: 1.02, syScale: 0.46, szScale: 0.96 });
 }
 
-// 16 / 17 / 18: Faceted 3D Isometric Rocks / Boulders
+// 22 / 23: Faceted 3D Rock Mountain & Ore Deposit (ONLY on slots 22/23!)
 export function buildIsoRock(variant = 0) {
   const g = new VoxelGrid();
   if (variant === 0) {
-    g.sphere(0, 0, 1.2, 2.2, 2.0, 1.6, MAT.STONE);
-    g.sphere(1.2, 0.8, 0.9, 1.2, 1.2, 1.0, MAT.STONE_DARK);
-  } else if (variant === 1) {
-    g.sphere(-0.5, 0, 1.5, 2.4, 2.1, 1.9, MAT.STONE);
-    g.sphere(1.5, -0.5, 1.0, 1.4, 1.4, 1.2, MAT.STONE_BASE);
+    g.sphere(0, 0, 1.8, 3.0, 2.4, 2.4, MAT.STONE);
+    g.sphere(1.6, 0.5, 1.1, 1.5, 1.3, 1.2, MAT.STONE_DARK);
   } else {
-    g.sphere(0, 0, 1.8, 2.6, 2.3, 2.2, MAT.STONE);
-    g.sphere(-1.4, 1.0, 1.0, 1.5, 1.5, 1.1, MAT.STONE_DARK);
+    g.sphere(-0.3, 0, 1.7, 2.8, 2.2, 2.1, MAT.STONE_DARK);
+    g.set(-1, 1, 2, MAT.GLOW); g.set(1, 1, 1, MAT.GLOW); g.set(0, 1, 3, MAT.GLOW);
   }
-  return bakeVoxelSprite(g, { w: 14, h: 12, cx: 7, cy: 8.2, sxScale: 1.0, syScale: 0.48, szScale: 0.95 });
+  return bakeVoxelSprite(g, { w: 14, h: 12, cx: 7, cy: 8.6, sxScale: 1.0, syScale: 0.56, szScale: 0.96 });
+}
+
+// 16: Ripe Berry Bush (emerald leafy shrub + warm crimson berries)
+export function buildBerryBush(ripe = true) {
+  const g = new VoxelGrid();
+  g.sphere(0, 0, 1.4, 2.3, 1.8, 1.6, ripe ? MAT.LEAF_OAK : MAT.LEAF_PINE);
+  g.sphere(-1.1, 0.5, 1.1, 1.2, 1.1, 1.0, ripe ? MAT.LEAF_OAK : MAT.LEAF_PINE);
+  g.sphere(1.1, -0.3, 1.1, 1.2, 1.1, 1.0, MAT.LEAF_PINE);
+  if (ripe) {
+    g.set(-1, 1, 2, MAT.STRIPE_R);
+    g.set(1, 1, 2, MAT.STRIPE_R);
+    g.set(0, 1, 1, MAT.STRIPE_R);
+    g.set(-2, 0, 1, MAT.STRIPE_R);
+    g.set(0, 0, 3, MAT.STRIPE_R);
+  }
+  return bakeVoxelSprite(g, { w: 10, h: 9, cx: 5, cy: 6.8, sxScale: 1.0, syScale: 0.55, szScale: 0.95 });
+}
+
+// 18: Tree Stump (cut oak rings top + bark sides)
+export function buildTreeStump() {
+  const g = new VoxelGrid();
+  g.box(-1, 1, -1, 1, 0, 1, MAT.WOOD_DARK);
+  g.box(-1, 1, -1, 0, 2, 2, MAT.WOOD);
+  g.set(0, 0, 2, MAT.PLASTER); // warm pale cut wood core
+  return bakeVoxelSprite(g, { w: 9, h: 8, cx: 4.5, cy: 6.2, sxScale: 1.0, syScale: 0.56, szScale: 0.95 });
 }

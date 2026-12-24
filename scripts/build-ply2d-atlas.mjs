@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import {
   buildIsoCottage, buildIsoVilla, buildIsoLighthouse, buildIsoTownHall,
   buildIsoCastle, buildIsoShip, buildIsoOak, buildIsoPine, buildIsoRock,
+  buildBerryBush, buildTreeStump,
 } from './voxel-baker.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -779,13 +780,15 @@ const PLY2D_TREES = {
   ], PLY_TREE_LEGEND),
 };
 
-// V20 True 3D Voxel Oblique 3/4 Isometric Sprite Overrides (ply2d Diorama Style)
+// V21 True 0-deg Axis-Aligned 3/4 Oblique Voxel Sprites (fixed berry bush 16/17 & stump 18!)
 const VOXEL_ISO_SPRITES = {
-  16: buildIsoRock(0),
-  17: buildIsoRock(1),
-  18: buildIsoRock(2),
+  16: buildBerryBush(true),   // berryBushRipe
+  17: buildBerryBush(false),  // berryBushEmpty
+  18: buildTreeStump(),       // treeStump
   20: buildIsoOak(),
   21: buildIsoPine(),
+  22: buildIsoRock(0),        // rockMountain
+  23: buildIsoRock(1),        // oreDeposit
   25: buildIsoCottage(),
   26: buildIsoVilla(false),
   27: buildIsoVilla(true),

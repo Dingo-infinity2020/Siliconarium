@@ -878,6 +878,108 @@ static inline uint8_t elev_band(uint8_t e) {
     return (uint8_t)(e >> 5);
 }
 
+/* V21 Continuous Seamless Per-Pixel Terrain Helpers (eliminates 8x8 tile seams!) */
+static inline uint16_t lerp565(uint16_t c0, uint16_t c1, int t16) {
+    if (t16 <= 0) return c0;
+    if (t16 >= 16) return c1;
+    int r0 = (c0 >> 11) & 31, g0 = (c0 >> 5) & 63, b0 = c0 & 31;
+    int r1 = (c1 >> 11) & 31, g1 = (c1 >> 5) & 63, b1 = c1 & 31;
+    int r = r0 + (((r1 - r0) * t16) >> 4);
+    int g = g0 + (((g1 - g0) * t16) >> 4);
+    int b = b0 + (((b1 - b0) * t16) >> 4);
+    return (uint16_t)((r << 11) | (g << 5) | b);
+}
+
+static inline int vnoise_px(int px, int py) {
+    /* Smooth 2D value noise on 16-pixel lattice, returns [-8..+8] */
+    int gx = px >> 4, gy = py >> 4;
+    int fx = px & 15, fy = py & 15;
+    int n00 = (int)(hash2d(gx, gy) & 15u);
+    int n10 = (int)(hash2d(gx + 1, gy) & 15u);
+    int n01 = (int)(hash2d(gx, gy + 1) & 15u);
+    int n11 = (int)(hash2d(gx + 1, gy + 1) & 15u);
+    int top = n00 + (((n10 - n00) * fx) >> 4);
+    int bot = n01 + (((n11 - n01) * fx) >> 4);
+    return (top + (((bot - top) * fy) >> 4)) - 8;
+}
+
+static inline int elev_sample_px(int wpx, int wpy) {
+    /* Continuous bilinear interpolation over g_elev centered at cell (wx*8+4, wy*8+4) */
+    int sx = wpx - 4, sy = wpy - 4;
+    if (sx < 0) sx = 0;
+    if (sy < 0) sy = 0;
+    int gx = sx >> 3, gy = sy >> 3;
+    int fx = sx & 7, fy = sy & 7;
+    if (gx >= GRID_W - 1) { gx = GRID_W - 2; fx = 7; }
+    if (gy >= GRID_H - 1) { gy = GRID_H - 2; fy = 7; }
+    int e00 = (int)g_elev[gy * GRID_W + gx];
+    int e10 = (int)g_elev[gy * GRID_W + gx + 1];
+    int e01 = (int)g_elev[(gy + 1) * GRID_W + gx];
+    int e11 = (int)g_elev[(gy + 1) * GRID_W + gx + 1];
+    int top = e00 + (((e10 - e00) * fx) >> 3);
+    int bot = e01 + (((e11 - e01) * fx) >> 3);
+    return top + (((bot - top) * fy) >> 3);
+}
+
+static uint16_t biome_color_continuous(int h, int slope, const uint16_t *pal, int collapse) {
+    uint16_t c;
+    if (h < 32) {
+        c = lerp565(pal[1], pal[2], (h * 16) / 32);
+    } else if (h < 56) {
+        c = lerp565(pal[2], pal[3], ((h - 32) * 16) / 24);
+    } else if (h < 61) {
+        c = lerp565(pal[3], pal[4], ((h - 56) * 16) / 5); /* gentle coastal foam line */
+    } else if (h < 78) {
+        c = lerp565(pal[106], pal[5], ((h - 61) * 16) / 17); /* wet ochre shore -> warm sand */
+    } else if (h < 120) {
+        uint16_t lo = collapse ? pack565(20, 32, 10) : pal[12];
+        uint16_t hi = collapse ? pack565(24, 38, 12) : pal[10];
+        c = lerp565(lo, hi, ((h - 78) * 16) / 42); /* lush emerald valley -> meadow */
+    } else if (h < 162) {
+        uint16_t lo = collapse ? pack565(24, 38, 12) : pal[10];
+        uint16_t hi = collapse ? pack565(26, 40, 14) : pal[11];
+        c = lerp565(lo, hi, ((h - 120) * 16) / 42); /* rolling sunlit hills */
+    } else if (h < 194) {
+        c = lerp565(pack565(18, 40, 14), pal[115], ((h - 162) * 16) / 32); /* highland sage -> terrace rock */
+    } else if (h < 224) {
+        c = lerp565(pal[113], pal[117], ((h - 194) * 16) / 30); /* alpine slate ridge */
+    } else {
+        c = lerp565(pal[117], pal[119], ((h - 224) * 16) / 31); /* bright snow-dusted peak */
+    }
+    /* Smooth continuous pixel-level directional hillshading (NW sun -> SE shade) */
+    if (h >= 61) {
+        if (slope > 5) c = lerp565(c, pack565(31, 62, 27), (slope > 16) ? 5 : 2);
+        else if (slope < -5) c = lerp565(c, pack565(4, 9, 10), (slope < -16) ? 6 : 3);
+    }
+    return c;
+}
+
+static void render_seamless_terrain_cell(uint16_t *fb, const uint16_t *pal,
+                                         int tx, int ty, int wx, int wy, int max_r) {
+    int bx = tx * 8;
+    int base_row = ty * 8;
+    int wpx0 = wx * 8;
+    int wpy0 = wy * 8;
+    int collapse = (g_vdma_era == 4u);
+    for (int r = 0; r < max_r; r++) {
+        int wpy = wpy0 + r;
+        uint16_t *dst = fb + (base_row + r) * (int)VDMA_W + bx;
+        for (int c = 0; c < 8; c++) {
+            int wpx = wpx0 + c;
+            int h = elev_sample_px(wpx, wpy) + vnoise_px(wpx, wpy);
+            int hx = elev_sample_px(wpx + 2, wpy);
+            int hy = elev_sample_px(wpx, wpy + 2);
+            int slope = (h - hx) + (h - hy); /* positive when facing NW sunlight */
+            /* Fine organic pixel-grain micro-variation (breaks flat bands smoothly) */
+            int grain = (int)(hash2d(wpx, wpy) & 3u) - 1;
+            int hf = h + grain;
+            if (hf < 0) hf = 0;
+            if (hf > 255) hf = 255;
+            dst[c] = biome_color_continuous(hf, slope, pal, collapse);
+        }
+    }
+}
+
 static void draw_terrain_cell_to_base(uint16_t *fb, uint32_t *fb32, const uint16_t *pal,
                                       const uint8_t *terrain, const uint8_t *weather,
                                       const uint8_t *quarry,
@@ -913,219 +1015,57 @@ static void draw_terrain_cell_to_base(uint16_t *fb, uint32_t *fb32, const uint16
             fb[(base_row + 6) * (int)VDMA_W + bx + 4] = pal[0];
         }
     } else if (bv == 1u) {
-        // Road (tile 13) has 32 transparent border pixels -> draw underlying ground first!
-        unsigned bg_tidx = terrain_tile_index(tv, 0u, fg, wx, wy, frame);
-        draw_tile_to_fb(fb32, pal, tx, ty, bg_tidx);
+        // Road (tile 13) over seamless continuous ground (no 8x8 tile seam!)
+        int base_row = ty * 8;
+        int max_r = (base_row + 8 > HUD_Y) ? (HUD_Y - base_row) : 8;
+        if (g_elev_valid) render_seamless_terrain_cell(fb, pal, tx, ty, wx, wy, max_r);
+        else {
+            unsigned bg_tidx = terrain_tile_index(tv, 0u, fg, wx, wy, frame);
+            draw_tile_to_fb(fb32, pal, tx, ty, bg_tidx);
+        }
         draw_tile_overlay_transparent(fb, pal, tx, ty, 13u);
     } else if (tv == 0u || tv == 1u || bv == 8u) {
         draw_water_tile_fx(fb, terrain, weather, tv, bv, tx, ty, wx, wy, wphase, eclipse);
     } else {
-        unsigned tidx = terrain_tile_index(tv, bv, fg, wx, wy, frame);
-        draw_tile_to_fb(fb32, pal, tx, ty, tidx);
         int base_row = ty * 8;
         int max_r = (base_row + 8 > HUD_Y) ? (HUD_Y - base_row) : 8;
         int bx = tx * 8;
-        // Deterministic natural terrain micro-variants (pebbles, wildflowers, clover)
-        unsigned vh = hash2d(wx + 19, wy - 7);
-        if (tv == 2u && bv == 0u && max_r == 8) {
-            if ((vh & 7u) == 0u) {
-                int rx = 1 + (int)((vh >> 4) & 5u);
-                int ry = 1 + (int)((vh >> 7) & 5u);
-                fb[(base_row + ry) * (int)VDMA_W + bx + rx] = pal[111];
-                if (rx + 1 < 7) fb[(base_row + ry) * (int)VDMA_W + bx + rx + 1] = pal[106];
-            } else if ((vh & 7u) == 3u) {
-                int rx = 2 + (int)((vh >> 5) & 3u);
-                int ry = 2 + (int)((vh >> 8) & 3u);
-                fb[(base_row + ry) * (int)VDMA_W + bx + rx] = pal[114];
-            }
-        } else if (tv == 3u && bv == 0u && max_r == 8) {
-            unsigned vm = vh & 15u;
-            if (vm == 1u || vm == 2u) {
-                // Soft wildflower tuft
-                int rx = 1 + (int)((vh >> 5) & 5u);
-                int ry = 1 + (int)((vh >> 8) & 5u);
-                uint16_t fc = (vm == 1u) ? pal[148] : pal[134];
-                fb[(base_row + ry) * (int)VDMA_W + bx + rx] = fc;
-                if (ry + 1 < 8) fb[(base_row + ry + 1) * (int)VDMA_W + bx + rx] = pal[98];
-            } else if (vm == 5u || vm == 9u) {
-                // Sunlit grass blade cluster or mossy pebble
-                int rx = 1 + (int)((vh >> 6) & 5u);
-                int ry = 2 + (int)((vh >> 9) & 4u);
-                uint16_t mc = (vm == 5u) ? pal[102] : pal[115];
-                fb[(base_row + ry) * (int)VDMA_W + bx + rx] = mc;
-                if (rx + 1 < 7) fb[(base_row + ry) * (int)VDMA_W + bx + rx + 1] = pal[97];
-            }
+        /* V21: Seamless continuous per-pixel terrain for natural land/sand/hills/peaks! */
+        if (g_elev_valid && bv == 0u) {
+            render_seamless_terrain_cell(fb, pal, tx, ty, wx, wy, max_r);
+        } else {
+            unsigned tidx = terrain_tile_index(tv, bv, fg, wx, wy, frame);
+            draw_tile_to_fb(fb32, pal, tx, ty, tidx);
         }
-        // Tabletop 2.5D terrain edge transitions, wet-sand AO & layered alpine mountains.
-        if ((tv == 2u || tv == 3u) && bv == 0u) {
-            // Wet-sand / shoreline ambient-occlusion slope bordering water (softens land-sea transition)
-            int w_n = (wy > 0) && (terrain[(wy - 1) * GRID_W + wx] <= 1u);
-            int w_s = (wy + 1 < GRID_H) && (terrain[(wy + 1) * GRID_W + wx] <= 1u);
-            int w_w = (wx > 0) && (terrain[wy * GRID_W + (wx - 1)] <= 1u);
-            int w_e = (wx + 1 < GRID_W) && (terrain[wy * GRID_W + (wx + 1)] <= 1u);
-            if (w_n || w_s || w_w || w_e) {
-                uint16_t wet = (tv == 2u) ? pal[106] : shadow565_soft(pal[10]);
-                if (w_n) {
-                    uint16_t *top = fb + base_row * (int)VDMA_W + bx;
-                    for (int c = 0; c < 8; c++) top[c] = blend565_50(top[c], wet);
-                }
-                if (w_s && max_r == 8) {
-                    uint16_t *bot = fb + (base_row + 7) * (int)VDMA_W + bx;
-                    for (int c = 0; c < 8; c++) bot[c] = blend565_50(bot[c], wet);
-                }
-                if (w_w) {
-                    for (int r = 0; r < max_r; r++) {
-                        uint16_t *px = fb + (base_row + r) * (int)VDMA_W + bx;
-                        *px = blend565_50(*px, wet);
-                    }
-                }
-                if (w_e) {
-                    for (int r = 0; r < max_r; r++) {
-                        uint16_t *px = fb + (base_row + r) * (int)VDMA_W + bx + 7;
-                        *px = blend565_50(*px, wet);
-                    }
-                }
-            }
-        }
-        if (tv == 2u && bv == 0u) {
-            // Soft warm sand-to-grass dappled border
-            int g_n = (wy > 0) && (terrain[(wy - 1) * GRID_W + wx] == 3u);
-            int g_s = (wy + 1 < GRID_H) && (terrain[(wy + 1) * GRID_W + wx] == 3u);
-            int g_w = (wx > 0) && (terrain[wy * GRID_W + (wx - 1)] == 3u);
-            int g_e = (wx + 1 < GRID_W) && (terrain[wy * GRID_W + (wx + 1)] == 3u);
-            if (g_n || g_s || g_w || g_e) {
-                uint16_t edge_c = blend565_50(pal[5], pal[10]);
-                for (int r = 0; r < max_r; r++) {
-                    uint16_t *dst = fb + (base_row + r) * (int)VDMA_W + bx;
-                    for (int c = 0; c < 8; c++) {
-                        if (((r + c) & 1) == 0 &&
-                            ((g_n && r == 0) || (g_s && r == 7) || (g_w && c == 0) || (g_e && c == 7))) {
-                            dst[c] = edge_c;
-                        }
-                    }
-                }
-            }
-        } else if (tv >= 3u && bv == 0u) {
-            // V18 Dramatic Diorama Relief across ALL land (valleys, rolling hills, plateaus, cliffs & snow peaks)
+        /* Keep stepped quarry benches & terraced farmland on mountain tiles */
+        if (tv >= 4u && bv == 0u && max_r == 8) {
             unsigned ci = (unsigned)(wy * GRID_W + wx);
-            uint8_t e_c = g_elev_valid ? g_elev[ci] : (tv >= 5u ? 220u : (tv == 4u ? 176u : 112u));
-            uint8_t b_c = elev_band(e_c);
-            uint8_t e_n = (wy > 0 && g_elev_valid) ? g_elev[ci - GRID_W] : e_c;
-            uint8_t e_s = (wy + 1 < GRID_H && g_elev_valid) ? g_elev[ci + GRID_W] : e_c;
-            uint8_t e_w = (wx > 0 && g_elev_valid) ? g_elev[ci - 1] : e_c;
-            uint8_t e_e = (wx + 1 < GRID_W && g_elev_valid) ? g_elev[ci + 1] : e_c;
-
-            int slope = ((int)e_n - (int)e_s) + ((int)e_w - (int)e_e);
-            uint16_t tint;
-            if (g_vdma_era == 4u && tv == 3u) {
-                tint = pack565(22, 34, 11); /* Ecological Collapse parched ochre earth */
-            } else if (b_c <= 2u) {
-                tint = pal[12];  /* cool deep valley meadow */
-            } else if (b_c == 3u) {
-                tint = pal[10];  /* lush lowland grass */
-            } else if (b_c == 4u) {
-                tint = pal[11];  /* warm sunlit rolling hill */
-            } else if (b_c == 5u) {
-                tint = (tv >= 4u) ? pal[115] : pack565(18, 40, 14); /* plateau sage-rock / highland terrace */
-            } else if (b_c == 6u) {
-                tint = pal[117]; /* slate-limestone ridge */
-            } else {
-                tint = pal[118]; /* bright snow-dusted peak */
-            }
-            for (int r = 0; r < max_r; r++) {
-                uint16_t *row = fb + (base_row + r) * (int)VDMA_W + bx;
-                for (int c = 0; c < 8; c++) {
-                    uint16_t px = (tv >= 4u || b_c != 3u || g_vdma_era == 4u) ? blend565_50(row[c], tint) : row[c];
-                    if (slope > 12) px = lift565_sun(px);
-                    else if (slope < -12) px = shadow565_soft(px);
-                    row[c] = px;
-                }
-            }
-            // Stepped terraced stone quarry bench OR transformed green-gold mountain terraced farmland!
             uint8_t ql = quarry ? quarry[ci] : 0u;
-            if (tv >= 4u && (ql & 0x80u) && max_r == 8) {
-                uint16_t t_crop = pal[41];
-                uint16_t t_gold = pal[148];
-                uint16_t t_lip  = pal[113];
+            if (ql & 0x80u) {
+                uint16_t t_crop = pal[41], t_gold = pal[148], t_lip = pal[113];
                 for (int r = 0; r < 8; r += 2) {
                     uint16_t *r0 = fb + (base_row + r) * (int)VDMA_W + bx;
                     uint16_t *r1 = fb + (base_row + r + 1) * (int)VDMA_W + bx;
                     uint16_t band = ((r == 2 || r == 6) ? t_gold : t_crop);
-                    for (int c = 0; c < 8; c++) {
-                        r0[c] = (c == 0 || c == 7) ? t_lip : band;
-                        r1[c] = t_lip;
-                    }
+                    for (int c = 0; c < 8; c++) { r0[c] = (c == 0 || c == 7) ? t_lip : band; r1[c] = t_lip; }
                 }
-            } else if (tv >= 4u && ql > 0u && max_r == 8) {
-                uint16_t q_cut = pal[125];
-                uint16_t q_step = pal[113];
+            } else if (ql > 0u) {
+                uint16_t q_cut = pal[125], q_step = pal[113];
                 for (int r = 2; r < 8; r += 2) {
                     int lim = (ql >= 3u) ? 7 : ((ql == 2u) ? 6 : 5);
                     uint16_t *qrow = fb + (base_row + r) * (int)VDMA_W + bx;
                     uint16_t *srow = fb + (base_row + r - 1) * (int)VDMA_W + bx;
-                    for (int c = 1; c < lim; c++) {
-                        srow[c] = q_cut;
-                        qrow[c] = q_step;
-                    }
+                    for (int c = 1; c < lim; c++) { srow[c] = q_cut; qrow[c] = q_step; }
                 }
             }
-            // V19 Strong 3D Diorama Relief: cliff-bottom AO shadow + 3px rocky south cliff skirt + sunlit NW ridge
-            uint16_t contour = pal[112];
-            uint16_t cliff_d = pack565(4, 7, 6);
-            uint16_t cliff_m = pal[113];
-            uint16_t ridge_h = pack565(30, 61, 24);
-            if (wy > 0 && elev_band(e_n) > b_c) {
-                /* Deep cliff-bottom ambient occlusion cast onto lower tile south of cliff */
-                uint16_t *ao0 = fb + base_row * (int)VDMA_W + bx;
-                for (int c = 0; c < 8; c++) ao0[c] = shadow565_soft(ao0[c]);
-                if (max_r > 1 && (int)elev_band(e_n) - (int)b_c >= 2) {
-                    uint16_t *ao1 = fb + (base_row + 1) * (int)VDMA_W + bx;
-                    for (int c = 0; c < 8; c++) ao1[c] = blend565_50(ao1[c], cliff_d);
-                }
-            } else if (wy > 0 && elev_band(e_n) < b_c) {
-                uint16_t *top = fb + base_row * (int)VDMA_W + bx;
-                for (int c = 0; c < 8; c++) top[c] = blend565_50(top[c], ridge_h);
-            } else if (wy > 0 && elev_band(e_n) != b_c) {
-                uint16_t *top = fb + base_row * (int)VDMA_W + bx;
-                for (int c = 0; c < 8; c++) top[c] = blend565_50(top[c], contour);
-            }
-            if (wy + 1 < GRID_H && elev_band(e_s) < b_c && max_r == 8) {
-                int drop = (int)b_c - (int)elev_band(e_s);
-                uint16_t *lip = fb + (base_row + 6) * (int)VDMA_W + bx;
-                uint16_t *bot = fb + (base_row + 7) * (int)VDMA_W + bx;
-                uint16_t *mid = (drop >= 2 || tv >= 4u) ? (fb + (base_row + 5) * (int)VDMA_W + bx) : 0;
-                for (int c = 0; c < 8; c++) {
-                    if (mid) mid[c] = blend565_50(mid[c], pal[116]);
-                    lip[c] = blend565_50(lip[c], cliff_m);
-                    bot[c] = blend565_50(bot[c], cliff_d);
-                }
-            } else if (wy + 1 < GRID_H && elev_band(e_s) != b_c && max_r == 8) {
-                uint16_t *bot = fb + (base_row + 7) * (int)VDMA_W + bx;
-                for (int c = 0; c < 8; c++) bot[c] = blend565_50(bot[c], contour);
-            }
-            if (wx > 0 && elev_band(e_w) < b_c) {
-                for (int r = 0; r < max_r; r++) {
-                    uint16_t *px = fb + (base_row + r) * (int)VDMA_W + bx;
-                    *px = blend565_50(*px, ridge_h);
-                }
-            } else if (wx > 0 && elev_band(e_w) != b_c) {
-                for (int r = 0; r < max_r; r++) {
-                    uint16_t *px = fb + (base_row + r) * (int)VDMA_W + bx;
-                    *px = blend565_50(*px, contour);
-                }
-            }
-            if (wx + 1 < GRID_W && elev_band(e_e) < b_c) {
-                for (int r = 0; r < max_r; r++) {
-                    uint16_t *p1 = fb + (base_row + r) * (int)VDMA_W + bx + 6;
-                    uint16_t *p2 = fb + (base_row + r) * (int)VDMA_W + bx + 7;
-                    *p1 = blend565_50(*p1, cliff_m);
-                    *p2 = blend565_50(*p2, cliff_d);
-                }
-            } else if (wx + 1 < GRID_W && elev_band(e_e) != b_c) {
-                for (int r = 0; r < max_r; r++) {
-                    uint16_t *px = fb + (base_row + r) * (int)VDMA_W + bx + 7;
-                    *px = blend565_50(*px, contour);
-                }
+        }
+        /* Subtle wildflowers scattered organically on meadow pixels */
+        if (tv == 3u && bv == 0u && max_r == 8 && g_vdma_era != 4u) {
+            unsigned vh = hash2d(wx + 19, wy - 7);
+            if ((vh & 15u) == 1u || (vh & 15u) == 2u) {
+                int rx = 1 + (int)((vh >> 5) & 5u);
+                int ry = 1 + (int)((vh >> 8) & 5u);
+                fb[(base_row + ry) * (int)VDMA_W + bx + rx] = ((vh & 1u) ? pal[148] : pal[134]);
             }
         }
     }
@@ -1966,6 +1906,41 @@ void vdma_render_world(
             if (!did_full) dcache_flush_rect(back_addr, x0, y0, x1, y1);
             DirtyRect dr = { (int16_t)x0, (int16_t)y0, (int16_t)x1, (int16_t)y1 };
             g_prev_rects[back_bank][new_cnt++] = dr;
+        }
+    }
+
+    // 3e. V21 Lightweight traveling wind-wave grass blades ("风吹草动", bounded DirtyRects!)
+    if (!is_global && g_vdma_era != 4u) {
+        uint16_t tip_sun = pal[14];
+        uint16_t tip_mid = pal[11];
+        uint16_t blade_root = pal[12];
+        for (int ty = 1; ty < 42 && new_cnt < MAX_RECTS - 4; ty += 3) {
+            int wy = cam_y + ty;
+            if (wy <= 0 || wy >= GRID_H - 1) continue;
+            for (int tx = (ty & 1) ? 2 : 1; tx < 79 && new_cnt < MAX_RECTS - 4; tx += 4) {
+                int wx = cam_x + tx;
+                if (wx <= 0 || wx >= GRID_W - 1) continue;
+                unsigned ci = (unsigned)(wy * GRID_W + wx);
+                if (terrain[ci] != 3u || bldg[ci] != 0u || res[ci] != 0u) continue;
+                unsigned gh = hash2d(wx * 3 + 7, wy * 5 + 11);
+                if ((gh & 1u) != 0u) continue;
+                int px = tx * 8 + 2 + (int)((gh >> 2) & 3u);
+                int py = ty * 8 + 4 + (int)((gh >> 5) & 3u);
+                if (px < 2 || px + 3 >= (int)VDMA_W || py < 3 || py + 1 >= HUD_Y) continue;
+                int wph = (wx * 3 + wy * 2 - (int)(tick >> 1)) & 15;
+                int lean = (wph < 4) ? 1 : ((wph >= 8 && wph < 12) ? -1 : 0);
+                uint16_t tip = (lean != 0) ? tip_sun : tip_mid;
+                fb[py * (int)VDMA_W + px] = blade_root;
+                fb[(py - 1) * (int)VDMA_W + px + lean] = tip;
+                fb[(py - 2) * (int)VDMA_W + px + lean] = tip;
+                int rx0 = px - 2; if (rx0 < 0) rx0 = 0;
+                int rx1 = px + 3; if (rx1 > (int)VDMA_W) rx1 = (int)VDMA_W;
+                int ry0 = py - 2; if (ry0 < 0) ry0 = 0;
+                int ry1 = py + 1; if (ry1 > HUD_Y) ry1 = HUD_Y;
+                if (!did_full) dcache_flush_rect(back_addr, rx0, ry0, rx1, ry1);
+                DirtyRect dr = { (int16_t)rx0, (int16_t)ry0, (int16_t)rx1, (int16_t)ry1 };
+                g_prev_rects[back_bank][new_cnt++] = dr;
+            }
         }
     }
 
