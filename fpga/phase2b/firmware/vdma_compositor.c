@@ -1099,11 +1099,22 @@ static void rebuild_base_layer(
                 else sid = frame ? 65 : 64;
                 tribe = 0u;
             } else if (r == 1u && amt[ci] > 0u) {
-                sid = tree_sprite_id(species[ci], amt[ci]);
-                unsigned th = hash2d(wx + 3, wy + 13);
-                flip = (int)(th & 1u);
-                jx = (int)((th >> 1) % 5u) - 2; // organic ±2px horizontal jitter
-                jy = (int)((th >> 4) % 3u) - 1; // subtle ±1px vertical stagger
+                /* V11 Castle unobstructed rule: hide stray trees right around/in front of Royal Castle */
+                int near_castle = 0;
+                for (int cdy = -2; cdy <= 0 && !near_castle; cdy++) {
+                    int cy2 = wy + cdy; if (cy2 < 0 || cy2 >= GRID_H) continue;
+                    for (int cdx = -2; cdx <= 2; cdx++) {
+                        int cx2 = wx + cdx; if (cx2 < 0 || cx2 >= GRID_W) continue;
+                        if (bldg[cy2 * GRID_W + cx2] == 10u) { near_castle = 1; break; }
+                    }
+                }
+                if (!near_castle) {
+                    sid = tree_sprite_id(species[ci], amt[ci]);
+                    unsigned th = hash2d(wx + 3, wy + 13);
+                    flip = (int)(th & 1u);
+                    jx = (int)((th >> 1) % 5u) - 2; // organic ±2px horizontal jitter
+                    jy = (int)((th >> 4) % 3u) - 1; // subtle ±1px vertical stagger
+                }
             } else if (r == 2u) {
                 sid = (amt[ci] > 0u) ? 16 : 17;
             } else if (r == 3u && amt[ci] > 0u) {
@@ -1114,7 +1125,7 @@ static void rebuild_base_layer(
             if (sid >= 0) {
                 // Bake proportional contact shadow under grand multi-tile trees/buildings/World Tree
                 if (b != 1u && b != 4u && b != 8u && b != 11u) {
-                    int sw = (r == 5u || sid == 33) ? 12 : ((b == 6u || b == 12u || b == 13u || b == 16u) ? 10 : ((b != 0u) ? 7 : ((r == 1u && amt[ci] >= 10u) ? 7 : 5)));
+                    int sw = (sid == 33) ? 14 : ((r == 5u) ? 12 : ((b == 6u || b == 12u || b == 13u || b == 16u) ? 10 : ((b != 0u) ? 7 : ((r == 1u && amt[ci] >= 10u) ? 7 : 5))));
                     draw_contact_shadow(fb, tx * 8 + 4 + jx, oy + jy, sw, HUD_Y, 0);
                 }
                 blit_sprite_clip(fb, (unsigned)sid, tx * 8 + 4 + jx, oy + jy, tribe, flip, 0, eclipse, HUD_Y, 0);
@@ -1247,6 +1258,8 @@ static void draw_event_bubble_oam(uint16_t *fb, int sx, int sy, unsigned kind,
         fg = pack565(16, 30, 20); /* Slate mountain peak */
     } else if (kind == BUB_STAR) {
         fg = pack565(31, 56, 8);  /* Golden sparkle star */
+    } else if (kind == BUB_WAR) {
+        fg = pack565(31, 8, 6);   /* Crimson conflict / crossed swords */
     }
 
     for (int py = 0; py < 7; py++) {
@@ -1275,6 +1288,7 @@ static void draw_event_bubble_oam(uint16_t *fb, int sx, int sy, unsigned kind,
         { 0x0A, 0x1F, 0x1F, 0x0E, 0x04 }, /* BUB_HEART: heart */
         { 0x04, 0x0E, 0x0E, 0x1F, 0x1F }, /* BUB_PEAK: peak */
         { 0x04, 0x15, 0x0E, 0x15, 0x04 }, /* BUB_STAR: sparkle */
+        { 0x11, 0x0A, 0x04, 0x0A, 0x11 }, /* BUB_WAR: crossed blades */
     };
     for (int iy = 0; iy < 5; iy++) {
         uint8_t bits = ICONS[kind][iy];
@@ -1572,13 +1586,19 @@ void vdma_render_world(
                         else if (rv == 4) sid = 18;
                         if (sid >= 0) {
                             if (bv != 1u && bv != 4u && bv != 8u && bv != 11u) {
-                                int sw = (rv == 5) ? 7 : ((bv != 0u) ? 5 : ((rv == 1 && amt[ci] >= 10u) ? 5 : 4));
+                                int sw = (sid == 33) ? 14 : ((rv == 5) ? 12 : ((bv != 0u) ? 7 : ((rv == 1 && amt[ci] >= 10u) ? 7 : 5)));
                                 draw_contact_shadow((uint16_t *)BASE_FB, tx * 8 + 4 + jx, ty * 8 + 7 + jy, sw, HUD_Y, 0);
                             }
                             blit_sprite_clip((uint16_t *)BASE_FB, (unsigned)sid, tx * 8 + 4 + jx, ty * 8 + 7 + jy, tr, flip, 0, eclipse, HUD_Y, 0);
                         }
                         if (sig_changed) {
-                            tile_dirty_set(active_bank, ti);
+                            if (sid == 33 || (bv != 0u && bv != 1u && bv != 4u && bv != 8u && bv != 11u) || rv == 5) {
+                                /* Multi-tile building upgraded/placed: sync full footprint on both banks so it is never cropped to 8x8 */
+                                g_bank_dirty_full[0] = 1;
+                                g_bank_dirty_full[1] = 1;
+                            } else {
+                                tile_dirty_set(active_bank, ti);
+                            }
                             g_prof_tile_upd++;
                         }
                     }
@@ -1640,11 +1660,21 @@ void vdma_render_world(
                             else osid = frame ? 65 : 64;
                             otr = 0u;
                         } else if (orv == 1u && amt[oci] > 0u) {
-                            osid = tree_sprite_id(species[oci], amt[oci]);
-                            unsigned th = hash2d(owx + 3, owy + 13);
-                            oflip = (int)(th & 1u);
-                            ojx = (int)((th >> 1) % 5u) - 2;
-                            ojy = (int)((th >> 4) % 3u) - 1;
+                            int near_c = 0;
+                            for (int cdy = -2; cdy <= 0 && !near_c; cdy++) {
+                                int cy2 = owy + cdy; if (cy2 < 0 || cy2 >= GRID_H) continue;
+                                for (int cdx = -2; cdx <= 2; cdx++) {
+                                    int cx2 = owx + cdx; if (cx2 < 0 || cx2 >= GRID_W) continue;
+                                    if (bldg[cy2 * GRID_W + cx2] == 10u) { near_c = 1; break; }
+                                }
+                            }
+                            if (!near_c) {
+                                osid = tree_sprite_id(species[oci], amt[oci]);
+                                unsigned th = hash2d(owx + 3, owy + 13);
+                                oflip = (int)(th & 1u);
+                                ojx = (int)((th >> 1) % 5u) - 2;
+                                ojy = (int)((th >> 4) % 3u) - 1;
+                            }
                         }
                         if (osid >= 0 && (ooy + ojy) > sy) {
                             blit_sprite_clip_subrect(fb, (unsigned)osid, otx * 8 + 4 + ojx, ooy + ojy,
