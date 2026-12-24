@@ -112,6 +112,12 @@ static unsigned g_last_full_tick = 0;
 static DirtyRect g_prev_rects[2][MAX_RECTS];
 static unsigned  g_prev_rect_cnt[2] = { 0, 0 };
 static uint16_t  g_tile_sig[80 * VIS_ROWS];
+static uint8_t   g_ruin_sig[80 * VIS_ROWS];
+static const uint8_t *g_bldg_ruin = 0;
+
+void vdma_set_ruin_ptr(const uint8_t *ruin_stage) {
+    g_bldg_ruin = ruin_stage;
+}
 static char      g_hud_cache1[2][97];
 static char      g_hud_cache2[2][97];
 static uint16_t  g_hud_fg2_bank[2] = { 0, 0 };
@@ -1326,6 +1332,72 @@ static void draw_terrain_cell_to_base(uint16_t *fb, uint32_t *fb32, const uint16
     }
 }
 
+static void draw_ruin_or_rubble(uint16_t *fb, int ox, int oy, uint8_t stage, int eclipse) {
+    const uint16_t (*cel)[256] = g_cel_lut;
+    const uint16_t *pal = eclipse ? g_pal_eclipse : g_pal_tod[g_cur_tod & 3u];
+    uint16_t stone_dk = cel[0][112];
+    uint16_t stone_md = cel[0][113];
+    uint16_t stone_lt = cel[1][114];
+    uint16_t moss     = pal[12];
+    if (stage == 1u) {
+        /* 破壁残垣: notched crumbling lower wall, open sky top, moss fleck */
+        draw_contact_shadow(fb, ox, oy, 5, HUD_Y, 0);
+        int x0 = ox - 3;
+        for (int dy = -4; dy <= 0; dy++) {
+            int py = oy + dy;
+            if (py < 0 || py >= HUD_Y) continue;
+            uint16_t *row = fb + py * (int)VDMA_W;
+            for (int dx = 0; dx < 6; dx++) {
+                int px = x0 + dx;
+                if (px < 0 || px >= (int)VDMA_W) continue;
+                /* Jagged collapsed roofline */
+                if (dy == -4 && (dx == 1 || dx == 2 || dx == 4)) continue;
+                if (dy == -3 && dx == 2) continue;
+                if (dy == -1 && dx == 3) { row[px] = stone_dk; continue; } /* dark doorway crack */
+                if (dy == -2 && (dx == 0 || dx == 5)) row[px] = moss;
+                else if (dx == 0 || dy == -4) row[px] = stone_lt;
+                else if (dy == 0) row[px] = stone_dk;
+                else row[px] = stone_md;
+            }
+        }
+    } else {
+        /* 碎石瓦砾: low weathered rubble mound fading back into nature */
+        int x0 = ox - 2;
+        if (oy >= 0 && oy < HUD_Y) {
+            if (x0 >= 0 && x0 + 3 < (int)VDMA_W) {
+                fb[oy * (int)VDMA_W + x0 + 0] = stone_dk;
+                fb[oy * (int)VDMA_W + x0 + 1] = stone_md;
+                fb[oy * (int)VDMA_W + x0 + 2] = stone_lt;
+                fb[oy * (int)VDMA_W + x0 + 3] = stone_dk;
+            }
+        }
+        if (oy - 1 >= 0 && oy - 1 < HUD_Y) {
+            if (x0 + 1 >= 0 && x0 + 2 < (int)VDMA_W) {
+                fb[(oy - 1) * (int)VDMA_W + x0 + 1] = stone_lt;
+                fb[(oy - 1) * (int)VDMA_W + x0 + 2] = stone_md;
+            }
+        }
+    }
+}
+
+static void draw_hero_halo(uint16_t *fb, int ox, int oy, int radius, int eclipse) {
+    if (eclipse) return;
+    uint16_t warm = pack565(31, 60, 20);
+    for (int dy = -radius; dy <= radius; dy++) {
+        int py = oy + dy;
+        if (py < 0 || py >= HUD_Y) continue;
+        for (int dx = -radius; dx <= radius; dx++) {
+            int d2 = dx * dx + dy * dy * 2;
+            if (d2 > radius * radius || d2 < (radius - 2) * (radius - 2)) continue;
+            if (((dx + dy) & 1) != 0) continue;
+            int px = ox + dx;
+            if (px >= 0 && px < (int)VDMA_W) {
+                fb[py * (int)VDMA_W + px] = lerp565(fb[py * (int)VDMA_W + px], warm, 3);
+            }
+        }
+    }
+}
+
 static void rebuild_base_layer(
     const uint8_t *terrain, const uint8_t *res, const uint8_t *amt,
     const uint8_t *species, const uint8_t *bldg, const uint8_t *owner,
@@ -1352,6 +1424,7 @@ static void rebuild_base_layer(
                 apply_territory_overlay_tile(fb, territory, tx, ty, wx, wy);
             }
             g_tile_sig[ty * 80 + tx] = cell_sig(tv, res[ci], amt[ci], bv, owner[ci], farm_growth[ci]);
+            g_ruin_sig[ty * 80 + tx] = g_bldg_ruin ? g_bldg_ruin[ci] : 0u;
         }
     }
 
@@ -1396,19 +1469,44 @@ static void rebuild_base_layer(
             } else if (r == 2u) {
                 sid = (amt[ci] > 0u) ? 16 : 17;
             } else if (r == 3u && amt[ci] > 0u) {
-                sid = (terrain[ci] == 5u) ? 22 : 23;
+                /* V25: Remove unexplained stray small stones along stone-mountain edges & lowlands */
+                int on_mtn_edge = (terrain[ci] >= 4u) &&
+                    ((wx > 0 && terrain[ci - 1] < 4u) || (wx + 1 < GRID_W && terrain[ci + 1] < 4u) ||
+                     (wy > 0 && terrain[ci - GRID_W] < 4u) || (wy + 1 < GRID_H && terrain[ci + GRID_W] < 4u));
+                if (!on_mtn_edge && terrain[ci] >= 4u) {
+                    sid = (terrain[ci] == 5u) ? 22 : 23;
+                }
             } else if (r == 4u) {
                 sid = 18;
             }
-            if (sid >= 0) {
+            uint8_t ruin = (b != 0u && g_bldg_ruin) ? g_bldg_ruin[ci] : 0u;
+            if (ruin > 0u) {
+                int z_lift = (g_elev_valid && terrain[ci] >= 2u && b != 8u && b != 11u) ? elev_to_lift(g_elev[ci]) : 0;
+                draw_ruin_or_rubble(fb, tx * 8 + 4, y_bot - 1 - z_lift, ruin, eclipse);
+            } else if (sid >= 0) {
                 int z_lift = (g_elev_valid && terrain[ci] >= 2u && b != 8u && b != 11u) ? elev_to_lift(g_elev[ci]) : 0;
                 int oy = y_bot - 1 - z_lift + jy;
+                if (sid == 33 || r == 5u) {
+                    draw_hero_halo(fb, tx * 8 + 4, oy, (sid == 33) ? 14 : 12, eclipse);
+                }
                 if (b != 1u && b != 4u && b != 8u && b != 11u) {
                     int sw = (sid == 33) ? 14 : ((r == 5u) ? 12 : ((b == 6u || b == 12u || b == 13u || b == 16u) ? 10 : ((b != 0u) ? 7 : ((r == 1u && amt[ci] >= 10u) ? 7 : 5))));
                     draw_contact_shadow(fb, tx * 8 + 4 + jx, oy, sw, HUD_Y, 0);
                 }
                 blit_sprite_clip(fb, (unsigned)sid, tx * 8 + 4 + jx, oy, tribe, flip, 0, eclipse, HUD_Y, 0);
             }
+        }
+    }
+
+    /* V25 Visual Hierarchy: subtle outer-edge diorama vignette so eye locks onto central landmarks */
+    if (!eclipse) {
+        for (int y = 0; y < HUD_Y; y++) {
+            int dy = (y < HUD_Y / 2) ? (HUD_Y / 2 - y) : (y - HUD_Y / 2);
+            if (dy < 120) continue;
+            uint16_t *row = fb + y * (int)VDMA_W;
+            int edge_x = (dy > 148) ? 200 : 120;
+            for (int x = 0; x < edge_x; x++) row[x] = darken565_12pct(row[x]);
+            for (int x = (int)VDMA_W - edge_x; x < (int)VDMA_W; x++) row[x] = darken565_12pct(row[x]);
         }
     }
 
@@ -1843,8 +1941,10 @@ void vdma_render_world(
                     unsigned ti = (unsigned)(ty * 80 + tx);
                     uint8_t tv = terrain[ci], bv = bldg[ci];
                     uint16_t sig = cell_sig(tv, res[ci], amt[ci], bv, owner[ci], farm_growth[ci]);
-                    if (sig != g_tile_sig[ti]) {
+                    uint8_t ruin_now = (bv != 0u && g_bldg_ruin) ? g_bldg_ruin[ci] : 0u;
+                    if (sig != g_tile_sig[ti] || ruin_now != g_ruin_sig[ti]) {
                         g_tile_sig[ti] = sig;
+                        g_ruin_sig[ti] = ruin_now;
                         int rv = res[ci];
                         int z_lift = (g_elev_valid && tv >= 2u && bv != 8u && bv != 11u) ? elev_to_lift(g_elev[ci]) : 0;
                         draw_terrain_cell_to_base((uint16_t *)BASE_FB, (uint32_t *)BASE_FB, pal,
@@ -1874,9 +1974,16 @@ void vdma_render_world(
                             }
                         }
                         else if (rv == 2) sid = amt[ci] > 0 ? 16 : 17;
-                        else if (rv == 3 && amt[ci] > 0) sid = tv == 5 ? 22 : 23;
+                        else if (rv == 3 && amt[ci] > 0) {
+                            int on_mtn_edge = (tv >= 4u) &&
+                                ((wx > 0 && terrain[ci - 1] < 4u) || (wx + 1 < GRID_W && terrain[ci + 1] < 4u) ||
+                                 (wy > 0 && terrain[ci - GRID_W] < 4u) || (wy + 1 < GRID_H && terrain[ci + GRID_W] < 4u));
+                            if (!on_mtn_edge && tv >= 4u) sid = (tv == 5u) ? 22 : 23;
+                        }
                         else if (rv == 4) sid = 18;
-                        if (sid >= 0) {
+                        if (ruin_now > 0u) {
+                            draw_ruin_or_rubble((uint16_t *)BASE_FB, tx * 8 + 4, y1 - 1 - z_lift, ruin_now, eclipse);
+                        } else if (sid >= 0) {
                             int oy = y1 - 1 - z_lift + jy;
                             if (bv != 1u && bv != 4u && bv != 8u && bv != 11u) {
                                 int sw = (sid == 33) ? 14 : ((rv == 5) ? 12 : ((bv != 0u) ? 7 : ((rv == 1 && amt[ci] >= 10u) ? 7 : 5)));

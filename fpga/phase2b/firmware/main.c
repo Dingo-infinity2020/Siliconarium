@@ -3388,18 +3388,36 @@ static inline void pack_vis_ent(
 }
 
 static void send_visual_frame(JSContext *ctx, JSValueConst world, uint32_t tick, int publish_uart) {
-    int32_t wt_x = i32_atom(ctx, world, atoms.worldTreeX);
-    int32_t wt_y = i32_atom(ctx, world, atoms.worldTreeY);
+    /* V25 Fast Path: cache slow QuickJS atom reads (refresh every 8 ticks instead of every frame!) */
+    static int32_t c_wt_x = 80, c_wt_y = 45, c_active = 0, c_l_zone = 0;
+    static uint32_t c_cel = 0, c_wt_w = 0, c_l_flash = 0;
+    static int c_locust = 0;
+    if (tick == 0u || (tick & 7u) == 0u) {
+        c_wt_x = i32_atom(ctx, world, atoms.worldTreeX);
+        c_wt_y = i32_atom(ctx, world, atoms.worldTreeY);
+        c_active = i32_atom(ctx, world, atoms.activeTribeCount);
+        c_cel = field_atom(ctx, world, atoms.celestialEvent);
+        c_wt_w = field_atom(ctx, world, atoms.worldTreeWrath);
+        c_l_flash = field_atom(ctx, world, atoms.lightningFlash);
+        c_l_zone = i32_atom(ctx, world, atoms.lightningZone);
+        c_locust = bool_atom(ctx, world, atoms.locustActive);
+    }
+    int32_t wt_x = c_wt_x;
+    int32_t wt_y = c_wt_y;
     int32_t focus_x = wt_x;
     int32_t focus_y = wt_y;
-    if (g_auto_cam) {
-        int active = i32_atom(ctx, world, atoms.activeTribeCount);
-        if (active > 0) {
-            unsigned slot = (tick / 150u) % (unsigned)(active + 1);
-            if (slot >= 1 && live.tribe_active[slot]) {
-                focus_x = live.tribe_cap_x[slot];
-                focus_y = live.tribe_cap_y[slot];
+    if (g_auto_cam && c_active > 0) {
+        /* V25 Visual Hierarchy: anchor AUTO cam on World Tree or most populous tribe capital */
+        int best_slot = 0, best_pop = -1;
+        for (int s = 1; s < 7; s++) {
+            if (live.tribe_active[s] && live.tribe_pop[s] > best_pop) {
+                best_pop = live.tribe_pop[s];
+                best_slot = s;
             }
+        }
+        if (best_slot >= 1 && (((tick / 240u) & 1u) != 0u)) {
+            focus_x = live.tribe_cap_x[best_slot];
+            focus_y = live.tribe_cap_y[best_slot];
         }
     }
     int32_t cam_x = clamp_i32(focus_x - 40, 0, GRID_W - 80);
@@ -3416,11 +3434,11 @@ static void send_visual_frame(JSContext *ctx, JSValueConst world, uint32_t tick,
     int32_t cam_px_x = cam_x * 8;
     int32_t cam_px_y = cam_y * 8;
 
-    uint32_t cel = field_atom(ctx, world, atoms.celestialEvent);
-    uint32_t wt_w = field_atom(ctx, world, atoms.worldTreeWrath);
-    uint32_t l_flash = field_atom(ctx, world, atoms.lightningFlash);
-    int32_t l_zone = i32_atom(ctx, world, atoms.lightningZone);
-    int locust = bool_atom(ctx, world, atoms.locustActive);
+    uint32_t cel = c_cel;
+    uint32_t wt_w = c_wt_w;
+    uint32_t l_flash = c_l_flash;
+    int32_t l_zone = c_l_zone;
+    int locust = c_locust;
     uint8_t flags = (uint8_t)(
         ((cel == CELESTIAL_ECLIPSE) ? 1u : 0u) |
         ((wt_w >= 35u) ? 2u : 0u) |
@@ -4211,6 +4229,13 @@ static void update_v9_ai_and_bubbles(uint32_t tick, int cam_x, int cam_y, unsign
 }
 
 extern void vdma_set_eco_state(unsigned eco, unsigned era);
+extern void vdma_set_ruin_ptr(const uint8_t *ruin_stage);
+
+/* V25 Building Decay / Ruins / Rubble / Natural Disappearance */
+static uint16_t g_bldg_last_visit[GRID_W * GRID_H];
+static uint8_t  g_bldg_ruin_stage[GRID_W * GRID_H];
+static unsigned g_bldg_ruins_cnt = 0u;
+static unsigned g_bldg_decayed_cnt = 0u;
 
 /* V18 Ecological Health, 12 Awakening Roles & Dual Ending System */
 #define AWAK_COUNT 12
@@ -4239,20 +4264,45 @@ static void update_eco_and_awakening_v18(uint32_t tick, unsigned pop) {
         g_eco_crisis_ticks = 0u;
         g_eco_renew_ticks = 0u;
         g_replant_cnt = 0u;
+        g_bldg_ruins_cnt = 0u;
+        g_bldg_decayed_cnt = 0u;
+        memset(g_bldg_last_visit, 0, sizeof(g_bldg_last_visit));
+        memset(g_bldg_ruin_stage, 0, sizeof(g_bldg_ruin_stage));
         memset(g_awak_role, 0, sizeof(g_awak_role));
         memset(g_awak_cnt, 0, sizeof(g_awak_cnt));
         vdma_set_eco_state(g_eco_score, g_era);
+        vdma_set_ruin_ptr(g_bldg_ruin_stage);
         return;
     }
     if ((tick & 15u) != 0u) return;
 
-    /* V23: Helper to refund any cleared tree/stump biomass when building replaces a tile */
-    unsigned trees = 0u, houses = 0u;
+    /* V25: Refresh last-visited tick around every living NPC (Manhattan ±2) */
+    uint16_t t4 = (uint16_t)(tick >> 2);
+    for (unsigned id = 0u; id < MAX_NPCS; id++) {
+        if (!live.npc_alive[id]) continue;
+        int nx = (live.npc_x[id] >> 4);
+        int ny = (live.npc_y[id] >> 4);
+        for (int dy = -2; dy <= 2; dy++) {
+            int y = ny + dy;
+            if (y < 0 || y >= GRID_H) continue;
+            for (int dx = -2; dx <= 2; dx++) {
+                int x = nx + dx;
+                if (x < 0 || x >= GRID_W) continue;
+                int ni = y * GRID_W + x;
+                if (live.building[ni] != 0u) {
+                    g_bldg_last_visit[ni] = t4;
+                    if (g_bldg_ruin_stage[ni] != 0u) g_bldg_ruin_stage[ni] = 0u;
+                }
+            }
+        }
+    }
+
+    /* V23/V25: Single-pass tree count, stump decay & neglected building decay -> ruins -> rubble -> gone! */
+    unsigned trees = 0u, houses = 0u, ruins_now = 0u;
     for (int gi = 0; gi < GRID_W * GRID_H; gi++) {
         uint8_t rt = live.resource[gi];
         if (rt == RESOURCE_TREE && live.amount[gi] > 0) trees++;
         else if (rt == 4u) {
-            /* Deterministic stump decay sweep every 16 ticks -> returns biomass to g_bio_pool! */
             unsigned da = (unsigned)live.tree_age[gi] + 180u;
             if (da >= 360u) {
                 live.resource[gi] = 0u;
@@ -4264,8 +4314,36 @@ static void update_eco_and_awakening_v18(uint32_t tick, unsigned pop) {
                 live.tree_age[gi] = (uint16_t)da;
             }
         }
-        if (live.building[gi] == BUILDING_HOUSE) houses++;
+        uint8_t bt = live.building[gi];
+        if (bt != 0u) {
+            if (bt == BUILDING_HOUSE) houses++;
+            if (bt != BUILDING_ROAD && bt != BUILDING_FARM && bt != BUILDING_MOAT && bt != BUILDING_BRIDGE) {
+                uint32_t last_t = ((uint32_t)g_bldg_last_visit[gi]) << 2;
+                uint32_t idle = (tick > last_t) ? (tick - last_t) : 0u;
+                uint32_t t_ruin   = (bt == BUILDING_CASTLE) ? 1200u : 160u;
+                uint32_t t_rubble = (bt == BUILDING_CASTLE) ? 1800u : 320u;
+                uint32_t t_gone   = (bt == BUILDING_CASTLE) ? 2400u : 480u;
+                if (idle >= t_gone) {
+                    live.building[gi] = 0u;
+                    live.owner[gi] = 0u;
+                    g_bldg_ruin_stage[gi] = 0u;
+                    g_bldg_last_visit[gi] = 0u;
+                    g_bldg_decayed_cnt++;
+                    g_bio_pool += 4u;
+                    g_mass_pool += 2u;
+                } else if (idle >= t_rubble) {
+                    g_bldg_ruin_stage[gi] = 2u;
+                    ruins_now++;
+                } else if (idle >= t_ruin) {
+                    g_bldg_ruin_stage[gi] = 1u;
+                    ruins_now++;
+                } else {
+                    g_bldg_ruin_stage[gi] = 0u;
+                }
+            }
+        }
     }
+    g_bldg_ruins_cnt = ruins_now;
     int eco = (int)(trees / 13u) - (int)(houses * 3u) - (int)(pop / 8u) + (int)(g_replant_cnt / 2u);
     if (eco < 0) eco = 0;
     if (eco > 100) eco = 100;
@@ -4341,7 +4419,7 @@ static void update_eco_and_awakening_v18(uint32_t tick, unsigned pop) {
 
 int main(void) {
     board_init(); setvbuf(stdout, NULL, _IONBF, 0);
-    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M3_PLY2D_V24\r\n");
+    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M3_PLY2D_V25\r\n");
     JSRuntime *runtime = JS_NewRuntime();
     if (!runtime) { printf("FAULT runtime allocation\r\n"); return 1; }
     JS_SetMemoryLimit(runtime, 96 * 1024 * 1024); JS_SetMaxStackSize(runtime, 512 * 1024);
@@ -4507,10 +4585,11 @@ int main(void) {
                         (unsigned long)g_mass_recl, (unsigned long)g_mass_pool, (unsigned long)(compute_world_mass() + g_mass_pool),
                         g_trees_felled, g_pred_count, g_meat_count, g_war_count, total_trees, total_houses);
                     uint32_t bio_now = compute_world_bio();
-                    printf("V22 BIO T=%lu POP=%u/%u STUMPS=%u DECAYED=%lu BIO_INIT=%lu BIO_NOW=%lu BIO_POOL=%lu BIO_HARV=%lu BIO_TOT=%lu\r\n",
+                    printf("V22 BIO T=%lu POP=%u/%u STUMPS=%u DECAYED=%lu BIO_INIT=%lu BIO_NOW=%lu BIO_POOL=%lu BIO_HARV=%lu BIO_TOT=%lu RUINS=%u BLDG_DECAY=%u\r\n",
                         (unsigned long)tick, pop, g_pop_cap, total_stumps, (unsigned long)g_bio_stumps_decayed,
                         (unsigned long)g_bio_init, (unsigned long)bio_now, (unsigned long)g_bio_pool,
-                        (unsigned long)g_bio_harvest, (unsigned long)(bio_now + g_bio_pool + g_bio_harvest));
+                        (unsigned long)g_bio_harvest, (unsigned long)(bio_now + g_bio_pool + g_bio_harvest),
+                        g_bldg_ruins_cnt, g_bldg_decayed_cnt);
                     printf("V19 ECO T=%lu ECO=%u ERA=%s REPLANT=%u AWAK=%u/%u/%u/%u/%u/%u/%u/%u/%u/%u/%u/%u\r\n",
                         (unsigned long)tick, g_eco_score, g_era_names[g_era], g_replant_cnt,
                         g_awak_cnt[0], g_awak_cnt[1], g_awak_cnt[2], g_awak_cnt[3],
