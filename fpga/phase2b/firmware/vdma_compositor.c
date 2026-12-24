@@ -137,6 +137,9 @@ static uint32_t g_prof_hud = 0;
 static uint32_t g_prof_wait = 0;
 static uint32_t g_prof_rebuild = 0;
 static uint32_t g_prof_tile_upd = 0;
+static uint32_t g_dv_min_win = 0xffffffffu;
+static uint32_t g_dv_max_win = 0;
+static uint32_t g_dv_spikes_win = 0; /* frames with dv > 6 vsyncs (>100ms) */
 
 /* V27: true non-wrapping 60Hz vsync counter (wraps every ~18.2 min, zero 15-bit wrap distortion) */
 static inline uint32_t prof_ticks_now(void) {
@@ -394,6 +397,9 @@ int vdma_atlas_init(void) {
     g_vdma_frames = 0;
     g_vdma_full_frames = 0;
     g_prof_restore = g_prof_water = g_prof_ent = g_prof_wx = g_prof_hud = g_prof_wait = g_prof_rebuild = g_prof_tile_upd = 0;
+    g_dv_min_win = 0xffffffffu;
+    g_dv_max_win = 0;
+    g_dv_spikes_win = 0;
     g_atlas_ok = 1;
     return 1;
 }
@@ -430,6 +436,15 @@ void vdma_get_profile(uint32_t *out_rest, uint32_t *out_water, uint32_t *out_ent
 
 uint32_t vdma_get_rebuild_prof(void) {
     return g_prof_rebuild;
+}
+
+void vdma_take_pacing_window(uint32_t *out_min, uint32_t *out_max, uint32_t *out_spikes) {
+    *out_min = (g_dv_min_win == 0xffffffffu) ? 0u : g_dv_min_win;
+    *out_max = g_dv_max_win;
+    *out_spikes = g_dv_spikes_win;
+    g_dv_min_win = 0xffffffffu;
+    g_dv_max_win = 0;
+    g_dv_spikes_win = 0;
 }
 
 void vdma_reset_sync(void) {
@@ -1703,7 +1718,8 @@ static void draw_cargo_cart_oam(uint16_t *fb, int sx, int sy, unsigned cargo_typ
     uint16_t wood  = g_pal565[124];
     uint16_t cargo = (cargo_type == 1u) ? g_pal565[118] : g_pal565[148]; // stone or grain
     uint16_t flag  = (tribe > 0u && tribe < 7u) ? g_dye565[tribe * 4u + 0u] : g_pal565[20];
-    draw_contact_shadow(fb, sx, sy, 4, max_y, dr);
+    /* V28: no oval contact shadow under moving cargo carts */
+    (void)dr;
     // Row 0: cargo mound + small tribe flag
     fb[(y0 + 0) * (int)VDMA_W + x0 + 1] = cargo;
     fb[(y0 + 0) * (int)VDMA_W + x0 + 2] = cargo;
@@ -1864,11 +1880,11 @@ void vdma_render_world(
 
     if (g_vdma_frames == 0u) g_vdma_vsync_start = (st >> 16) & 0xffffu;
 
-    /* V27: avoid ~970ms full-screen rebuild every 96 ticks solely for minor weather churn */
-    int wx_changed = (whash != g_base_weather_hash) && ((tick - g_last_full_tick) >= 480u);
+    /* V28: ZERO steady-state ~1s FULL rebuilds for minor weather churn or single World Tree stage change */
     int need_rebuild = !g_base_valid || (view_mode != g_base_view) || (eclipse != g_base_eclipse) ||
-                       (tod != g_base_tod) || wx_changed ||
-                       (!is_global && ((cam_x != g_base_cam_x) || (cam_y != g_base_cam_y) || (tree_stage != g_base_tree_stage)));
+                       (tod != g_base_tod) ||
+                       (!is_global && ((cam_x != g_base_cam_x) || (cam_y != g_base_cam_y)));
+    int tree_stage_dirty = (!is_global && g_base_valid && (tree_stage != g_base_tree_stage));
     /* V18 FIX: Disable 10 Hz 1/8-band horizontal water sweep that caused flickering horizontal stripes!
      * Ocean stays calm & razor-stable while ships, wakes, fish, NPCs, carts, bubbles & kites animate crisply. */
     int water_step = 0;
@@ -1958,10 +1974,12 @@ void vdma_render_world(
                     uint8_t tv = terrain[ci], bv = bldg[ci];
                     uint16_t sig = cell_sig(tv, res[ci], amt[ci], bv, owner[ci], farm_growth[ci]);
                     uint8_t ruin_now = (bv != 0u && g_bldg_ruin) ? g_bldg_ruin[ci] : 0u;
-                    if (sig != g_tile_sig[ti] || ruin_now != g_ruin_sig[ti]) {
+                    int wt_changed = (tree_stage_dirty && res[ci] == 5u);
+                    if (sig != g_tile_sig[ti] || ruin_now != g_ruin_sig[ti] || wt_changed) {
                         g_tile_sig[ti] = sig;
                         g_ruin_sig[ti] = ruin_now;
                         int rv = res[ci];
+                        if (wt_changed) g_base_tree_stage = tree_stage;
                         int z_lift = (g_elev_valid && tv >= 2u && bv != 8u && bv != 11u) ? elev_to_lift(g_elev[ci]) : 0;
                         draw_terrain_cell_to_base((uint16_t *)BASE_FB, (uint32_t *)BASE_FB, pal,
                                                   terrain, weather, quarry, tv, bv, farm_growth[ci],
@@ -1997,6 +2015,14 @@ void vdma_render_world(
                             if (!on_mtn_edge && tv >= 4u) sid = (tv == 5u) ? 22 : 23;
                         }
                         else if (rv == 4) sid = 18;
+                        else if (rv == 5) {
+                            if (tree_stage == 0u) sid = 60;
+                            else if (tree_stage == 1u) sid = 61;
+                            else if (tree_stage == 2u) sid = frame ? 53 : 52;
+                            else if (tree_stage == 3u) sid = frame ? 63 : 62;
+                            else sid = frame ? 65 : 64;
+                            tr = 0u;
+                        }
                         if (ruin_now > 0u) {
                             draw_ruin_or_rubble((uint16_t *)BASE_FB, tx * 8 + 4, y1 - 1 - z_lift, ruin_now, eclipse);
                         } else if (sid >= 0) {
@@ -2100,37 +2126,9 @@ void vdma_render_world(
             }
             int gy_scr = sy - elev_off;
             if (gy_scr < -12 || gy_scr >= HUD_Y + 8) continue;
-            draw_contact_shadow(fb, sx + 1, gy_scr, 4, HUD_Y, &dr);
+            /* V28: Remove NPC/animal elliptical ground shadow & footprint marks ("大饼") for clean crisp visuals */
             int bob = (is_actor || is_water_actor) ? (int)(((tick >> ((sp >= 8u && sp <= 15u) ? 3 : 2)) + i) & 1u) : 0;
             blit_sprite_clip(fb, sp, sx, gy_scr - bob, tribe, flip, flash, eclipse, HUD_Y, &dr);
-            if (is_actor) {
-                int wtx = cam_x + (sx >> 3);
-                int wty = cam_y + (sy_w >> 3);
-                if (wtx >= 0 && wtx < GRID_W && wty >= 0 && wty < GRID_H) {
-                    uint8_t tv = terrain[wty * GRID_W + wtx];
-                    if (tv == 1u && (((tick + i) & 3u) < 2u)) {
-                        int rx = sx + ((i & 1u) ? -3 : 3);
-                        int ry = gy_scr;
-                        if (rx >= 0 && rx < (int)VDMA_W && ry >= 0 && ry < HUD_Y) {
-                            fb[ry * (int)VDMA_W + rx] = pal[4];
-                            if (rx < dr.x0) dr.x0 = (int16_t)rx;
-                            if (rx + 1 > dr.x1) dr.x1 = (int16_t)(rx + 1);
-                            if (ry < dr.y0) dr.y0 = (int16_t)ry;
-                            if (ry + 1 > dr.y1) dr.y1 = (int16_t)(ry + 1);
-                        }
-                    } else if (eh >= 190 && (((tick + i) & 3u) == 0u)) {
-                        int rx = sx + (flip ? 3 : -3);
-                        int ry = gy_scr - 1;
-                        if (rx >= 0 && rx < (int)VDMA_W && ry >= 0 && ry < HUD_Y) {
-                            fb[ry * (int)VDMA_W + rx] = pal[119];
-                            if (rx < dr.x0) dr.x0 = (int16_t)rx;
-                            if (rx + 1 > dr.x1) dr.x1 = (int16_t)(rx + 1);
-                            if (ry < dr.y0) dr.y0 = (int16_t)ry;
-                            if (ry + 1 > dr.y1) dr.y1 = (int16_t)(ry + 1);
-                        }
-                    }
-                }
-            }
             // V24 Fast 2.5D Y-sort occlusion: re-blit overlapping tall trees/buildings south of entity
             if (dr.x1 > dr.x0 && dr.y1 > dr.y0) {
                 int ety = sy_w >> 3;
@@ -2515,6 +2513,13 @@ void vdma_render_world(
     __asm__ volatile("mbar 0" ::: "memory");
     (void)(*(volatile uint32_t *)back_addr);
     vdma[0] = 0x3u; // enable + tear-free vblank page flip
+    uint32_t vs_now = (vdma[1] >> 16) & 0xffffu;
+    if (g_vdma_frames > 0u) {
+        uint32_t dv = (vs_now - g_vdma_vsync_last) & 0xffffu;
+        if (dv < g_dv_min_win) g_dv_min_win = dv;
+        if (dv > g_dv_max_win) g_dv_max_win = dv;
+        if (dv > 6u) g_dv_spikes_win++;
+    }
     g_vdma_frames++;
-    g_vdma_vsync_last = (vdma[1] >> 16) & 0xffffu;
+    g_vdma_vsync_last = vs_now;
 }

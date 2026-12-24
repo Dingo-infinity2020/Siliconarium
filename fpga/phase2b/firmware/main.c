@@ -55,6 +55,7 @@ extern void vdma_get_stats(uint32_t *out_frames, uint32_t *out_full, uint32_t *o
 extern void vdma_get_profile(uint32_t *out_rest, uint32_t *out_water, uint32_t *out_ent,
                              uint32_t *out_wx, uint32_t *out_hud, uint32_t *out_wait, uint32_t *out_tupd);
 extern uint32_t vdma_get_rebuild_prof(void);
+extern void vdma_take_pacing_window(uint32_t *out_min, uint32_t *out_max, uint32_t *out_spikes);
 extern void vdma_render_world(
     const uint8_t *terrain, const uint8_t *res, const uint8_t *amt,
     const uint8_t *species, const uint8_t *bldg, const uint8_t *owner,
@@ -4435,7 +4436,7 @@ static void update_eco_and_awakening_v18(uint32_t tick, unsigned pop) {
 
 int main(void) {
     board_init(); setvbuf(stdout, NULL, _IONBF, 0);
-    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M3_PLY2D_V27\r\n");
+    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M3_PLY2D_V28\r\n");
     JSRuntime *runtime = JS_NewRuntime();
     if (!runtime) { printf("FAULT runtime allocation\r\n"); return 1; }
     JS_SetMemoryLimit(runtime, 96 * 1024 * 1024); JS_SetMaxStackSize(runtime, 512 * 1024);
@@ -4595,9 +4596,12 @@ int main(void) {
                     uint32_t msw_hd  = (ph     * 500u) / (3u * dn);
                     uint32_t prb     = vdma_get_rebuild_prof();
                     uint32_t msw_rb  = (prb    * 500u) / (3u * dn);
-                    printf("M2 HUD STATS T=%lu VFRAMES=%lu FULL=%lu DVSYNC=%lu VDMA_FPS=%lu.%lu UND=%lu TO=%lu VDMA_SR=%08lX TUPD=%lu STN=%u BRG=%u SHP=%u DOCK=%u CRT=%u TP=%d/%d/%d/%d/%d/%d\r\n",
+                    uint32_t dv_min = 0, dv_max = 0, dv_spk = 0;
+                    vdma_take_pacing_window(&dv_min, &dv_max, &dv_spk);
+                    printf("M2 HUD STATS T=%lu VFRAMES=%lu FULL=%lu DVSYNC=%lu VDMA_FPS=%lu.%lu DV_MIN=%lu DV_MAX=%lu SPK6=%lu UND=%lu TO=%lu VDMA_SR=%08lX TUPD=%lu STN=%u BRG=%u SHP=%u DOCK=%u CRT=%u TP=%d/%d/%d/%d/%d/%d\r\n",
                         (unsigned long)tick, (unsigned long)vf, (unsigned long)vfull,
                         (unsigned long)vdv, (unsigned long)(fps_x10 / 10u), (unsigned long)(fps_x10 % 10u),
+                        (unsigned long)dv_min, (unsigned long)dv_max, (unsigned long)dv_spk,
                         (unsigned long)vund, (unsigned long)vdma_get_timeouts(),
                         (unsigned long)(*(volatile uint32_t *)0x40620004u), (unsigned long)pt,
                         total_stone_stock(), g_bridge_count, ships_now, g_shipyard_count, carts_now,
