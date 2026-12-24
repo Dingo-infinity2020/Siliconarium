@@ -10,6 +10,7 @@ import {
   buildIsoTotem, buildIsoTemple, buildIsoHospital, buildIsoLibrary,
   buildIsoDock, buildIsoWorldTree,
 } from './voxel-baker.mjs';
+import { buildPly2dSprites } from './ply2d-bridge.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const romDir = join(root, 'fpga', 'rom');
@@ -782,7 +783,10 @@ const PLY2D_TREES = {
   ], PLY_TREE_LEGEND),
 };
 
-// V21 True 0-deg Axis-Aligned 3/4 Oblique Voxel Sprites (fixed berry bush 16/17 & stump 18!)
+// V23 Phase 1: Real third_party/ply2d baked architecture & ships (0-deg 3/4 oblique,
+// squash=0.68, keyDir=[-0.52,-0.40,0.75], 4-band cel-shading, creaseDepth=3.5)
+// plus crisp berry bushes (16/17), stumps (18), trees (20/21), rocks/ore (22/23).
+const PLY2D_CORE_SPRITES = buildPly2dSprites(palette256);
 const VOXEL_ISO_SPRITES = {
   16: buildBerryBush(true),   // berryBushRipe
   17: buildBerryBush(false),  // berryBushEmpty
@@ -791,21 +795,7 @@ const VOXEL_ISO_SPRITES = {
   21: buildIsoPine(),
   22: buildIsoRock(0),        // rockMountain
   23: buildIsoRock(1),        // oreDeposit
-  24: buildIsoTotem(),        // totem / shrine pedestal
-  25: buildIsoCottage(),
-  26: buildIsoVilla(false),
-  27: buildIsoVilla(true),
-  28: buildIsoLighthouse(),
-  29: buildIsoTownHall(),
-  30: buildIsoTemple(),       // temple / sanctuary
-  33: buildIsoCastle(),
-  40: buildIsoShip(0),
-  41: buildIsoShip(1),
-  52: buildIsoWorldTree(0),   // world tree stage 2a
-  53: buildIsoWorldTree(1),   // world tree stage 2b
-  55: buildIsoHospital(),     // hospital / infirmary
-  56: buildIsoLibrary(),      // library / scholar hall
-  59: buildIsoDock(),         // dock / shipyard
+  ...PLY2D_CORE_SPRITES,
 };
 
 // Repack all sprites with V4 hierarchy updates + V20 3D voxel oblique isometric assets

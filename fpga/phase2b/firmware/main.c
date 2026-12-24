@@ -1,4 +1,4 @@
-#include <stdint.h>
+﻿#include <stdint.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -2140,7 +2140,7 @@ static JSValue update_npcs_c(JSContext *ctx, JSValueConst world, int argc, JSVal
             if (b == BUILDING_NONE && has_w && live.npc_wood[id] >= dock_c && live.tribe_counts[BUILDING_DOCK][tribe] < 3 &&
                 home_scent >= 16 && !has_nearby_building_c(tx, ty, BUILDING_DOCK, 7)) {
                 live.npc_wood[id] -= (uint8_t)dock_c;
-                live.resource[cell] = 0; live.building[cell] = BUILDING_DOCK; live.owner[cell] = (uint8_t)tribe;
+                if (live.resource[cell] == RESOURCE_TREE) g_bio_pool += live.amount[cell]; else if (live.resource[cell] == 4u) g_bio_pool += STUMP_BIO_VAL; live.resource[cell] = 0; live.building[cell] = BUILDING_DOCK; live.owner[cell] = (uint8_t)tribe;
                 live.territory[cell] = (uint8_t)tribe; live.strength[cell] = 220; live.building_hp[cell] = 200;
                 spawn_particle_raw(tx * 8 + 4, ty * 8 + 3, 0, -1, 8, 4);
                 spawn_boat_c(tribe, wx * 16 + 8, wy * 16 + 8, live.npc_genes[id]);
@@ -2158,13 +2158,13 @@ static JSValue update_npcs_c(JSContext *ctx, JSValueConst world, int argc, JSVal
                        live.territory[cell] == 0 && home_scent < 16 && is_far_from_totems_c(tx, ty, 16) &&
                        (role == 2 || g_exp >= 10 || trait == 4)) {
                 live.npc_wood[id] -= (uint8_t)totem_c;
-                live.resource[cell] = 0; live.building[cell] = BUILDING_TOTEM; live.owner[cell] = (uint8_t)tribe;
+                if (live.resource[cell] == RESOURCE_TREE) g_bio_pool += live.amount[cell]; else if (live.resource[cell] == 4u) g_bio_pool += STUMP_BIO_VAL; live.resource[cell] = 0; live.building[cell] = BUILDING_TOTEM; live.owner[cell] = (uint8_t)tribe;
                 live.territory[cell] = (uint8_t)tribe; live.strength[cell] = 240; live.building_hp[cell] = 255;
                 spawn_particle_raw(tx * 8 + 4, ty * 8 + 2, 0, -1, 10, 22);
             } else if (near_enemy && b == BUILDING_NONE && live.npc_wood[id] >= 3) {
                 if (role == 3 || role == 1 || g_agg >= 8 || trait == 5) {
                     live.npc_wood[id] -= 3;
-                    live.resource[cell] = 0; live.building[cell] = BUILDING_PALISADE; live.owner[cell] = (uint8_t)tribe;
+                    if (live.resource[cell] == RESOURCE_TREE) g_bio_pool += live.amount[cell]; else if (live.resource[cell] == 4u) g_bio_pool += STUMP_BIO_VAL; live.resource[cell] = 0; live.building[cell] = BUILDING_PALISADE; live.owner[cell] = (uint8_t)tribe;
                     live.building_hp[cell] = (uint8_t)(trait == 3 ? 220 : 180);
                     spawn_particle_raw(tx * 8 + 4, ty * 8 + 4, 0, -1, 6, 7);
                 }
@@ -2191,7 +2191,7 @@ static JSValue update_npcs_c(JSContext *ctx, JSValueConst world, int argc, JSVal
                 int cost = 8 - arch_d;
                 if (live.npc_wood[id] >= cost) live.npc_wood[id] -= (uint8_t)cost;
                 else { live.tribe_wood_stock[tribe] -= (cost - live.npc_wood[id]); if (live.tribe_wood_stock[tribe] < 0) live.tribe_wood_stock[tribe] = 0; live.npc_wood[id] = 0; }
-                live.resource[cell] = 0; live.building[cell] = BUILDING_ARENA; live.owner[cell] = (uint8_t)tribe;
+                if (live.resource[cell] == RESOURCE_TREE) g_bio_pool += live.amount[cell]; else if (live.resource[cell] == 4u) g_bio_pool += STUMP_BIO_VAL; live.resource[cell] = 0; live.building[cell] = BUILDING_ARENA; live.owner[cell] = (uint8_t)tribe;
                 live.territory[cell] = (uint8_t)tribe; live.strength[cell] = 240; live.building_hp[cell] = 230;
                 spawn_particle_raw(tx * 8 + 4, ty * 8, 0, -1, 10, 22);
             } else if (b == BUILDING_NONE && home_scent >= 30 && live.tribe_pop[tribe] >= 16 &&
@@ -2202,7 +2202,7 @@ static JSValue update_npcs_c(JSContext *ctx, JSValueConst world, int argc, JSVal
                 int cost = 8 - arch_d;
                 if (live.npc_wood[id] >= cost) live.npc_wood[id] -= (uint8_t)cost;
                 else { live.tribe_wood_stock[tribe] -= (cost - live.npc_wood[id]); if (live.tribe_wood_stock[tribe] < 0) live.tribe_wood_stock[tribe] = 0; live.npc_wood[id] = 0; }
-                live.resource[cell] = 0; live.building[cell] = BUILDING_THEATER; live.owner[cell] = (uint8_t)tribe;
+                if (live.resource[cell] == RESOURCE_TREE) g_bio_pool += live.amount[cell]; else if (live.resource[cell] == 4u) g_bio_pool += STUMP_BIO_VAL; live.resource[cell] = 0; live.building[cell] = BUILDING_THEATER; live.owner[cell] = (uint8_t)tribe;
                 live.territory[cell] = (uint8_t)tribe; live.strength[cell] = 240; live.building_hp[cell] = 220;
                 spawn_particle_raw(tx * 8 + 4, ty * 8, 0, -1, 10, 30);
             } else if (b == BUILDING_NONE && home_scent >= 28 && (live.tribe_pop[tribe] >= 12 || live.tribe_sick[tribe] >= 2) &&
@@ -2212,7 +2212,7 @@ static JSValue update_npcs_c(JSContext *ctx, JSValueConst world, int argc, JSVal
                 int cost = 7 - arch_d;
                 if (live.npc_wood[id] >= cost) live.npc_wood[id] -= (uint8_t)cost;
                 else { live.tribe_wood_stock[tribe] -= (cost - live.npc_wood[id]); if (live.tribe_wood_stock[tribe] < 0) live.tribe_wood_stock[tribe] = 0; live.npc_wood[id] = 0; }
-                live.resource[cell] = 0; live.building[cell] = BUILDING_HOSPITAL; live.owner[cell] = (uint8_t)tribe;
+                if (live.resource[cell] == RESOURCE_TREE) g_bio_pool += live.amount[cell]; else if (live.resource[cell] == 4u) g_bio_pool += STUMP_BIO_VAL; live.resource[cell] = 0; live.building[cell] = BUILDING_HOSPITAL; live.owner[cell] = (uint8_t)tribe;
                 live.territory[cell] = (uint8_t)tribe; live.strength[cell] = 230; live.building_hp[cell] = 220;
                 spawn_particle_raw(tx * 8 + 4, ty * 8, 0, -1, 10, 4);
             } else if (b == BUILDING_NONE && home_scent >= 28 && live.tribe_pop[tribe] >= 13 &&
@@ -2223,7 +2223,7 @@ static JSValue update_npcs_c(JSContext *ctx, JSValueConst world, int argc, JSVal
                 int cost = 8 - arch_d;
                 if (live.npc_wood[id] >= cost) live.npc_wood[id] -= (uint8_t)cost;
                 else { live.tribe_wood_stock[tribe] -= (cost - live.npc_wood[id]); if (live.tribe_wood_stock[tribe] < 0) live.tribe_wood_stock[tribe] = 0; live.npc_wood[id] = 0; }
-                live.resource[cell] = 0; live.building[cell] = BUILDING_LIBRARY; live.owner[cell] = (uint8_t)tribe;
+                if (live.resource[cell] == RESOURCE_TREE) g_bio_pool += live.amount[cell]; else if (live.resource[cell] == 4u) g_bio_pool += STUMP_BIO_VAL; live.resource[cell] = 0; live.building[cell] = BUILDING_LIBRARY; live.owner[cell] = (uint8_t)tribe;
                 live.territory[cell] = (uint8_t)tribe; live.strength[cell] = 235; live.building_hp[cell] = 225;
                 spawn_particle_raw(tx * 8 + 4, ty * 8, 0, -1, 10, 29);
             } else if (b == BUILDING_NONE && home_scent >= 26 && live.tribe_pop[tribe] >= 18 &&
@@ -2233,7 +2233,7 @@ static JSValue update_npcs_c(JSContext *ctx, JSValueConst world, int argc, JSVal
                 int cost = 10 - arch_d;
                 if (live.npc_wood[id] >= cost) live.npc_wood[id] -= (uint8_t)cost;
                 else { live.tribe_wood_stock[tribe] -= (cost - live.npc_wood[id]); if (live.tribe_wood_stock[tribe] < 0) live.tribe_wood_stock[tribe] = 0; live.npc_wood[id] = 0; }
-                live.resource[cell] = 0; live.building[cell] = BUILDING_COLOSSEUM; live.owner[cell] = (uint8_t)tribe;
+                if (live.resource[cell] == RESOURCE_TREE) g_bio_pool += live.amount[cell]; else if (live.resource[cell] == 4u) g_bio_pool += STUMP_BIO_VAL; live.resource[cell] = 0; live.building[cell] = BUILDING_COLOSSEUM; live.owner[cell] = (uint8_t)tribe;
                 live.territory[cell] = (uint8_t)tribe; live.strength[cell] = 245; live.building_hp[cell] = 245;
                 spawn_particle_raw(tx * 8 + 4, ty * 8, 0, -1, 12, 22);
             } else if (b == BUILDING_NONE && live.tribe_tree_attitude[tribe] >= 10 && live.tribe_counts[BUILDING_SHRINE][tribe] < 2 &&
@@ -2241,7 +2241,7 @@ static JSValue update_npcs_c(JSContext *ctx, JSValueConst world, int argc, JSVal
                        (abs_i32(tx - wtx) + abs_i32(ty - wty) >= 3) && has_clear_spacing_c(tx, ty) &&
                        !has_nearby_building_c(tx, ty, BUILDING_SHRINE, 6) && live.npc_wood[id] >= 6 - arch_d) {
                 live.npc_wood[id] -= (uint8_t)(6 - arch_d);
-                live.resource[cell] = 0; live.building[cell] = BUILDING_SHRINE; live.owner[cell] = (uint8_t)tribe;
+                if (live.resource[cell] == RESOURCE_TREE) g_bio_pool += live.amount[cell]; else if (live.resource[cell] == 4u) g_bio_pool += STUMP_BIO_VAL; live.resource[cell] = 0; live.building[cell] = BUILDING_SHRINE; live.owner[cell] = (uint8_t)tribe;
                 live.territory[cell] = (uint8_t)tribe; live.strength[cell] = 235; live.building_hp[cell] = 235;
                 live.tribe_tree_attitude[tribe] = (int8_t)clamp_i32((int)live.tribe_tree_attitude[tribe] + 8, -100, 100);
                 wt_vit = clamp_i32(wt_vit + 18, 0, 1000);
@@ -2258,7 +2258,7 @@ static JSValue update_npcs_c(JSContext *ctx, JSValueConst world, int argc, JSVal
                        live.tribe_pop[tribe] + 3 >= live.tribe_housing_cap[tribe] && has_clear_spacing_c(tx, ty) &&
                        !has_nearby_building_c(tx, ty, BUILDING_HOUSE, 1)) {
                 live.npc_wood[id] -= (uint8_t)house_c;
-                live.resource[cell] = 0; live.building[cell] = BUILDING_HOUSE; live.owner[cell] = (uint8_t)tribe;
+                if (live.resource[cell] == RESOURCE_TREE) g_bio_pool += live.amount[cell]; else if (live.resource[cell] == 4u) g_bio_pool += STUMP_BIO_VAL; live.resource[cell] = 0; live.building[cell] = BUILDING_HOUSE; live.owner[cell] = (uint8_t)tribe;
                 live.territory[cell] = (uint8_t)tribe; live.strength[cell] = 210; live.building_hp[cell] = 200;
                 clear_trees_around(tx, ty, 2);
                 spawn_particle_raw(tx * 8 + 4, ty * 8 + 3, 0, -1, 7, 20);
@@ -2266,7 +2266,7 @@ static JSValue update_npcs_c(JSContext *ctx, JSValueConst world, int argc, JSVal
                        (live.terrain[cell] == TERRAIN_FERTILE || live.tribe_counts[BUILDING_FARM][tribe] * 3 < live.tribe_pop[tribe]) &&
                        g_dil >= 4) {
                 live.npc_wood[id] -= 3;
-                live.resource[cell] = 0; live.building[cell] = BUILDING_FARM; live.owner[cell] = (uint8_t)tribe;
+                if (live.resource[cell] == RESOURCE_TREE) g_bio_pool += live.amount[cell]; else if (live.resource[cell] == 4u) g_bio_pool += STUMP_BIO_VAL; live.resource[cell] = 0; live.building[cell] = BUILDING_FARM; live.owner[cell] = (uint8_t)tribe;
                 live.farm[cell] = 3; live.building_hp[cell] = 120;
                 spawn_particle_raw(tx * 8 + 4, ty * 8 + 4, 0, -1, 6, 14);
             }
@@ -2322,13 +2322,14 @@ static JSValue update_npcs_c(JSContext *ctx, JSValueConst world, int argc, JSVal
             if (mate != -1 && live.npc_age[mate] >= NPC_CHILD_AGE_TICKS) {
                 int cap = live.tribe_housing_cap[tribe] * 2 + 24;
                 if (cap < 36) cap = 36;
+                if (cap > (int)g_pop_cap) cap = (int)g_pop_cap; /* V23: strictly enforce global pop cap */
                 int low_pop = (total_pop < 20) || (total_pop * 100 < cap * 40);
                 int conceive = 0;
                 uint8_t cd_ok = 130, cd_fail = 45;
-                if (low_pop) {
+                if (low_pop && total_pop < (int32_t)g_pop_cap) {
                     conceive = 1;
                     cd_ok = 85;
-                } else if (total_pop * 100 < cap * 80) {
+                } else if (total_pop < (int32_t)g_pop_cap && total_pop * 100 < cap * 80) {
                     conceive = (lfsr_next_range_raw(3) != 0); // ~2/3 steady growth
                     cd_ok = 130;
                     cd_fail = 45;
@@ -4243,10 +4244,25 @@ static void update_eco_and_awakening_v18(uint32_t tick, unsigned pop) {
     }
     if ((tick & 15u) != 0u) return;
 
+    /* V23: Helper to refund any cleared tree/stump biomass when building replaces a tile */
     unsigned trees = 0u, houses = 0u;
-    for (int gi = 0; gi < GRID_W * GRID_H; gi += 2) {
-        if (live.resource[gi] == RESOURCE_TREE && live.amount[gi] > 0) trees += 2u;
-        if (live.building[gi] == BUILDING_HOUSE) houses += 2u;
+    for (int gi = 0; gi < GRID_W * GRID_H; gi++) {
+        uint8_t rt = live.resource[gi];
+        if (rt == RESOURCE_TREE && live.amount[gi] > 0) trees++;
+        else if (rt == 4u) {
+            /* Deterministic stump decay sweep every 16 ticks -> returns biomass to g_bio_pool! */
+            unsigned da = (unsigned)live.tree_age[gi] + 180u;
+            if (da >= 360u) {
+                live.resource[gi] = 0u;
+                live.amount[gi] = 0u;
+                live.tree_age[gi] = 0u;
+                g_bio_pool += STUMP_BIO_VAL;
+                g_bio_stumps_decayed++;
+            } else {
+                live.tree_age[gi] = (uint16_t)da;
+            }
+        }
+        if (live.building[gi] == BUILDING_HOUSE) houses++;
     }
     int eco = (int)(trees / 13u) - (int)(houses * 3u) - (int)(pop / 8u) + (int)(g_replant_cnt / 2u);
     if (eco < 0) eco = 0;
@@ -4323,7 +4339,7 @@ static void update_eco_and_awakening_v18(uint32_t tick, unsigned pop) {
 
 int main(void) {
     board_init(); setvbuf(stdout, NULL, _IONBF, 0);
-    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M3_PLY2D_V22\r\n");
+    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M3_PLY2D_V23\r\n");
     JSRuntime *runtime = JS_NewRuntime();
     if (!runtime) { printf("FAULT runtime allocation\r\n"); return 1; }
     JS_SetMemoryLimit(runtime, 96 * 1024 * 1024); JS_SetMaxStackSize(runtime, 512 * 1024);
@@ -4531,6 +4547,12 @@ int main(void) {
             // already matches the FPGA map byte-for-byte. Do NOT overwrite previous[].
             wait_map_idle();
             vdma_reset_sync();
+            g_mass_init = compute_world_mass();
+            g_bio_init = compute_world_bio();
+            g_bio_pool = 0u;
+            g_bio_harvest = 0u;
+            g_bio_stumps_decayed = 0u;
+            g_pop_cap = 84u;
             repro_locked = 0;
             g_repro_locked = 0;
             pause_dirty = 1;

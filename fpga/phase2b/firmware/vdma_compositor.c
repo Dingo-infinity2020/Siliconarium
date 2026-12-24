@@ -280,8 +280,10 @@ int vdma_atlas_init(void) {
     return 1;
 }
 
+static uint8_t g_elev_valid = 0;
 void vdma_invalidate_all(void) {
     g_base_valid = 0;
+    g_elev_valid = 0; /* V23: MUST rebuild g_elev[] on world RESET / reseed! */
     g_bank_dirty_full[0] = 1;
     g_bank_dirty_full[1] = 1;
     g_water_band_dirty[0] = 0;
@@ -820,7 +822,7 @@ static void draw_tile_overlay_transparent(uint16_t *fb, const uint16_t *pal,
 }
 
 static uint8_t g_elev[GRID_W * GRID_H];
-static uint8_t g_elev_valid = 0;
+/* g_elev_valid declared above */
 static unsigned g_vdma_eco = 80u;
 static unsigned g_vdma_era = 0u; /* 0=GROWTH, 1=CRISIS, 2=AWAKENING, 3=RENEWAL, 4=COLLAPSE */
 
@@ -974,7 +976,8 @@ static void render_seamless_terrain_cell(uint16_t *fb, const uint16_t *pal,
             int h = elev_sample_px(wpx, wpy) + vnoise_px(wpx, wpy);
             int hx = elev_sample_px(wpx + 2, wpy);
             int hy = elev_sample_px(wpx, wpy + 2);
-            int slope = (h - hx) + (h - hy); /* positive when facing NW sunlight */
+            /* V23: Align hillshading light vector to ply2d keyDir=[-0.52, -0.40, 0.75] */
+            int slope = ((h - hx) * 52 + (h - hy) * 40) >> 5;
             /* Fine organic pixel-grain micro-variation (breaks flat bands smoothly) */
             int grain = (int)(hash2d(wpx, wpy) & 3u) - 1;
             int hf = h + grain;
@@ -1744,10 +1747,54 @@ void vdma_render_world(
             int flip = (int)((lo >> 29) & 1u);
             int flash = (int)((lo >> 30) & 1u);
             DirtyRect dr = { 0, 0, 0, 0 };
-            draw_contact_shadow(fb, sx, sy, 4, HUD_Y, &dr);
+            int is_actor = (sp <= 15u || sp == 31u || sp == 32u);
+            /* V23: Continuous g_elev vertical grounding + terrain interaction feedback */
+            int elev_off = 0;
+            int eh = 96;
+            if (is_actor && g_elev_valid) {
+                int wpx = cam_x * 8 + sx;
+                int wpy = cam_y * 8 + sy;
+                eh = elev_sample_px(wpx, wpy);
+                elev_off = (eh - 96) >> 5;
+                if (elev_off < -2) elev_off = -2;
+                if (elev_off > 5) elev_off = 5;
+            }
+            int gy_scr = sy - elev_off;
+            /* Grounded ply2d shadow (subtle SE shift matching keyDir) */
+            draw_contact_shadow(fb, sx + 1, gy_scr, 4, HUD_Y, &dr);
             // Gentle 1px walking/swimming bobbing on chibi NPCs & animals (merged inside same DirtyRect)
-            int bob = (sp <= 15u || sp == 31u || sp == 32u) ? (int)(((tick >> ((sp >= 8u && sp <= 15u) ? 3 : 2)) + i) & 1u) : 0;
-            blit_sprite_clip(fb, sp, sx, sy - bob, tribe, flip, flash, eclipse, HUD_Y, &dr);
+            int bob = is_actor ? (int)(((tick >> ((sp >= 8u && sp <= 15u) ? 3 : 2)) + i) & 1u) : 0;
+            blit_sprite_clip(fb, sp, sx, gy_scr - bob, tribe, flip, flash, eclipse, HUD_Y, &dr);
+            if (is_actor) {
+                int wtx = cam_x + (sx >> 3);
+                int wty = cam_y + (sy >> 3);
+                if (wtx >= 0 && wtx < GRID_W && wty >= 0 && wty < GRID_H) {
+                    uint8_t tv = terrain[wty * GRID_W + wtx];
+                    if (tv == 1u && (((tick + i) & 3u) < 2u)) {
+                        /* Shallow-water splash ripple at feet */
+                        int rx = sx + ((i & 1u) ? -3 : 3);
+                        int ry = gy_scr;
+                        if (rx >= 0 && rx < (int)VDMA_W && ry >= 0 && ry < HUD_Y) {
+                            fb[ry * (int)VDMA_W + rx] = pal[4];
+                            if (rx < dr.x0) dr.x0 = (int16_t)rx;
+                            if (rx + 1 > dr.x1) dr.x1 = (int16_t)(rx + 1);
+                            if (ry < dr.y0) dr.y0 = (int16_t)ry;
+                            if (ry + 1 > dr.y1) dr.y1 = (int16_t)(ry + 1);
+                        }
+                    } else if (eh >= 190 && (((tick + i) & 3u) == 0u)) {
+                        /* Highland/snow dust puff behind heels */
+                        int rx = sx + (flip ? 3 : -3);
+                        int ry = gy_scr - 1;
+                        if (rx >= 0 && rx < (int)VDMA_W && ry >= 0 && ry < HUD_Y) {
+                            fb[ry * (int)VDMA_W + rx] = pal[119];
+                            if (rx < dr.x0) dr.x0 = (int16_t)rx;
+                            if (rx + 1 > dr.x1) dr.x1 = (int16_t)(rx + 1);
+                            if (ry < dr.y0) dr.y0 = (int16_t)ry;
+                            if (ry + 1 > dr.y1) dr.y1 = (int16_t)(ry + 1);
+                        }
+                    }
+                }
+            }
             // V8 Fast 2.5D Y-sort occlusion: re-blit overlapping tall trees/buildings south of entity
             if (dr.x1 > dr.x0 && dr.y1 > dr.y0) {
                 int ety = sy / 8;
