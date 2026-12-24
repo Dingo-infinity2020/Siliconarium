@@ -76,11 +76,11 @@ module axi_video_dma (
     reg [15:0] vsync_cnt;
 
     // CDC from pixel_clk -> s_axi_aclk
-    (* ASYNC_REG = "TRUE" *) reg req_tog_s1, req_tog_s2;
-    reg req_tog_prev;
+    (* ASYNC_REG = "TRUE" *) reg req_tog_s1, req_tog_s2, req_tog_s3;
     (* ASYNC_REG = "TRUE" *) reg vbl_tog_s1, vbl_tog_s2;
     reg vbl_tog_prev;
     (* ASYNC_REG = "TRUE" *) reg [8:0] req_row_s1, req_row_s2;
+    reg [8:0] fetch_row_lat;
 
     // CDC from s_axi_aclk -> pixel_clk
     (* ASYNC_REG = "TRUE" *) reg en_pix_s1, en_pix_s2;
@@ -91,7 +91,7 @@ module axi_video_dma (
     end
     assign vdma_enable = en_pix_s2;
 
-    wire req_pulse = (req_tog_s2 != req_tog_prev);
+    wire req_pulse = (req_tog_s2 != req_tog_s3);
     wire vbl_pulse = (vbl_tog_s2 != vbl_tog_prev);
 
     // DMA state machine
@@ -143,12 +143,13 @@ module axi_video_dma (
 
             req_tog_s1    <= 1'b0;
             req_tog_s2    <= 1'b0;
-            req_tog_prev  <= 1'b0;
+            req_tog_s3    <= 1'b0;
             vbl_tog_s1    <= 1'b0;
             vbl_tog_s2    <= 1'b0;
             vbl_tog_prev  <= 1'b0;
             req_row_s1    <= 9'd0;
             req_row_s2    <= 9'd0;
+            fetch_row_lat <= 9'd0;
 
             dma_state     <= DMA_IDLE;
             m_axi_arvalid <= 1'b0;
@@ -161,7 +162,7 @@ module axi_video_dma (
             // CDC synchronizers
             req_tog_s1   <= vdma_req_tog;
             req_tog_s2   <= req_tog_s1;
-            req_tog_prev <= req_tog_s2;
+            req_tog_s3   <= req_tog_s2;
 
             vbl_tog_s1   <= vdma_vblank_tog;
             vbl_tog_s2   <= vbl_tog_s1;
@@ -231,6 +232,8 @@ module axi_video_dma (
                 DMA_IDLE: begin
                     m_axi_arvalid <= 1'b0;
                     if (req_pulse && ctrl_enable) begin
+                        // Latch row once on toggle edge after 3-cycle pixel_clk hold + 2-FF sync
+                        fetch_row_lat <= req_row_s2;
                         fetch_bank    <= req_row_s2[0];
                         // row * 1280 = row * 1024 + row * 256
                         fetch_addr    <= (active_bank ? bank1_addr : bank0_addr)
@@ -246,6 +249,9 @@ module axi_video_dma (
                     end
                 end
                 DMA_AR: begin
+                    if (req_pulse && ctrl_enable && underrun_cnt != 8'hFF) begin
+                        underrun_cnt <= underrun_cnt + 8'd1;
+                    end
                     if (m_axi_arvalid && m_axi_arready) begin
                         m_axi_arvalid <= 1'b0;
                         beat_idx      <= 5'd0;

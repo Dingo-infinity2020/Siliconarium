@@ -8,8 +8,8 @@ set_false_path -to [get_pins -hierarchical -filter {NAME =~ *ppu_tick_sync1_reg*
 set_false_path -to [get_pins -hierarchical -filter {NAME =~ *ppu_hash_sync1_reg*/D}]
 set_false_path -to [get_pins -hierarchical -filter {NAME =~ *repro_lock_sync_reg*0*/D}]
 set_false_path -from [get_pins -hierarchical -filter {NAME =~ *map_tx_data_reg*/C}] -to [get_clocks -of_objects [get_pins -hierarchical -filter {NAME =~ *world_update/ext_req_sync1_reg*/C}]]
-# M1 Video DMA CDC: toggle-synchronized line requests, vblank, and enable flag.
-set_false_path -to [get_pins -hierarchical -filter {NAME =~ *video_dma*req_tog_s1_reg*/D}]
-set_false_path -to [get_pins -hierarchical -filter {NAME =~ *video_dma*vbl_tog_s1_reg*/D}]
-set_false_path -to [get_pins -hierarchical -filter {NAME =~ *video_dma*req_row_s1_reg*/D}]
+# M1 Video DMA CDC: toggle-synchronized line requests (with 3-cycle row hold), vblank, and enable flag.
+set_max_delay -datapath_only 10.0 -from [get_pins -hierarchical -filter {NAME =~ *vdma_req_tog_reg*/C}] -to [get_pins -hierarchical -filter {NAME =~ *video_dma*req_tog_s1_reg*/D}]
+set_max_delay -datapath_only 10.0 -from [get_pins -hierarchical -filter {NAME =~ *vdma_vblank_tog_reg*/C}] -to [get_pins -hierarchical -filter {NAME =~ *video_dma*vbl_tog_s1_reg*/D}]
+set_max_delay -datapath_only 10.0 -from [get_pins -hierarchical -filter {NAME =~ *vdma_req_row_reg*/C}] -to [get_pins -hierarchical -filter {NAME =~ *video_dma*req_row_s1_reg*/D}]
 set_false_path -to [get_pins -hierarchical -filter {NAME =~ *video_dma*en_pix_s1_reg*/D}]

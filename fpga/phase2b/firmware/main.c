@@ -4155,9 +4155,98 @@ static void update_v9_ai_and_bubbles(uint32_t tick, int cam_x, int cam_y, unsign
     if (out_kite_cnt) *out_kite_cnt = kvis;
 }
 
+extern void vdma_set_eco_state(unsigned eco, unsigned era);
+
+/* V18 Ecological Health, 12 Awakening Roles & Dual Ending System */
+#define AWAK_COUNT 12
+enum {
+    ERA_GROWTH = 0,
+    ERA_CRISIS = 1,
+    ERA_AWAKENING = 2,
+    ERA_RENEWAL = 3,
+    ERA_COLLAPSE = 4
+};
+static const char *const g_era_names[5] = { "GROWTH", "CRISIS", "AWAKENING", "RENEWAL", "COLLAPSE" };
+static unsigned g_eco_score = 82u;
+static unsigned g_era = ERA_GROWTH;
+static unsigned g_eco_collapse_ticks = 0u;
+static unsigned g_replant_cnt = 0u;
+static uint8_t  g_awak_role[MAX_NPCS];
+static unsigned g_awak_cnt[AWAK_COUNT];
+
+static void update_eco_and_awakening_v18(uint32_t tick, unsigned pop) {
+    if (tick == 0u) {
+        g_eco_score = 82u;
+        g_era = ERA_GROWTH;
+        g_eco_collapse_ticks = 0u;
+        g_replant_cnt = 0u;
+        memset(g_awak_role, 0, sizeof(g_awak_role));
+        memset(g_awak_cnt, 0, sizeof(g_awak_cnt));
+        vdma_set_eco_state(g_eco_score, g_era);
+        return;
+    }
+    if ((tick & 15u) != 0u) return;
+
+    unsigned trees = 0u, houses = 0u;
+    for (int gi = 0; gi < GRID_W * GRID_H; gi += 2) {
+        if (live.resource[gi] == RESOURCE_TREE && live.amount[gi] > 0) trees += 2u;
+        if (live.building[gi] == BUILDING_HOUSE) houses += 2u;
+    }
+    int eco = (int)(trees / 13u) - (int)(houses * 3u) - (int)(pop / 8u) + (int)(g_replant_cnt / 2u);
+    if (eco < 0) eco = 0;
+    if (eco > 100) eco = 100;
+    g_eco_score = (unsigned)eco;
+
+    /* State machine: GROWTH -> CRISIS -> AWAKENING -> (RENEWAL | COLLAPSE) */
+    if (g_era == ERA_GROWTH && (g_eco_score < 68u || trees < 1010u || tick >= 180u)) {
+        g_era = ERA_CRISIS;
+    }
+    if (g_era == ERA_CRISIS && (g_eco_score < 62u || trees < 990u || tick >= 240u)) {
+        g_era = ERA_AWAKENING;
+    }
+    if (g_era == ERA_AWAKENING) {
+        /* Appoint living NPCs across all 12 distinct thinker/conservationist roles */
+        for (unsigned id = 0u; id < MAX_NPCS; id++) {
+            if (!live.npc_alive[id]) continue;
+            if (g_awak_role[id] == 0u) {
+                unsigned role_idx = (id + tick) % AWAK_COUNT;
+                if (g_awak_cnt[role_idx] < 2u || (id & 3u) == 0u) {
+                    g_awak_role[id] = (uint8_t)(role_idx + 1u);
+                    g_awak_cnt[role_idx]++;
+                }
+            }
+            unsigned ar = g_awak_role[id];
+            /* Foresters (5), Agronomists (8), Eco-Architects (9), Naturalists (11) replant trees! */
+            if (ar == 5u || ar == 8u || ar == 9u || ar == 11u) {
+                if (((id + (tick >> 4)) & 3u) == 0u) {
+                    int nx = (live.npc_x[id] >> 4);
+                    int ny = (live.npc_y[id] >> 4);
+                    if (nx > 1 && nx + 1 < GRID_W && ny > 1 && ny + 1 < GRID_H) {
+                        int ci = ny * GRID_W + nx;
+                        if (live.terrain[ci] == 3u && live.building[ci] == 0u && live.resource[ci] == 0u) {
+                            live.resource[ci] = RESOURCE_TREE;
+                            live.amount[ci] = 6u;
+                            g_replant_cnt++;
+                        }
+                    }
+                }
+            }
+        }
+        if (g_replant_cnt >= 20u && g_eco_score >= 60u) {
+            g_era = ERA_RENEWAL;
+        } else if (g_eco_score <= 15u) {
+            g_eco_collapse_ticks += 16u;
+            if (g_eco_collapse_ticks >= 80u) g_era = ERA_COLLAPSE;
+        } else {
+            g_eco_collapse_ticks = 0u;
+        }
+    }
+    vdma_set_eco_state(g_eco_score, g_era);
+}
+
 int main(void) {
     board_init(); setvbuf(stdout, NULL, _IONBF, 0);
-    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M3_PLY2D_V17\r\n");
+    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M3_PLY2D_V18\r\n");
     JSRuntime *runtime = JS_NewRuntime();
     if (!runtime) { printf("FAULT runtime allocation\r\n"); return 1; }
     JS_SetMemoryLimit(runtime, 96 * 1024 * 1024); JS_SetMaxStackSize(runtime, 512 * 1024);
@@ -4257,6 +4346,7 @@ int main(void) {
                 update_engineering_v7(tick, g_last_cam_x, g_last_cam_y, &cart_vis);
                 uint32_t mt3 = (((volatile uint32_t *)0x40610000u)[1] >> 16) & 0x7fffu;
                 update_v9_ai_and_bubbles(tick, g_last_cam_x, g_last_cam_y, stage, &bub_vis, &kite_vis);
+                update_eco_and_awakening_v18(tick, pop);
                 uint32_t mt4 = (((volatile uint32_t *)0x40610000u)[1] >> 16) & 0x7fffu;
                 unsigned ships_now = total_ships_alive();
                 unsigned carts_now = total_carts_alive();
@@ -4315,6 +4405,11 @@ int main(void) {
                         (unsigned long)tick, (unsigned long)g_mass_init, (unsigned long)g_mass_dug,
                         (unsigned long)g_mass_recl, (unsigned long)g_mass_pool, (unsigned long)(compute_world_mass() + g_mass_pool),
                         g_trees_felled, g_pred_count, g_meat_count, g_war_count, total_trees, total_houses);
+                    printf("V18 ECO T=%lu ECO=%u ERA=%s REPLANT=%u AWAK=%u/%u/%u/%u/%u/%u/%u/%u/%u/%u/%u/%u\r\n",
+                        (unsigned long)tick, g_eco_score, g_era_names[g_era], g_replant_cnt,
+                        g_awak_cnt[0], g_awak_cnt[1], g_awak_cnt[2], g_awak_cnt[3],
+                        g_awak_cnt[4], g_awak_cnt[5], g_awak_cnt[6], g_awak_cnt[7],
+                        g_awak_cnt[8], g_awak_cnt[9], g_awak_cnt[10], g_awak_cnt[11]);
                 }
             }
             if (is_paused) pause_dirty = 0;

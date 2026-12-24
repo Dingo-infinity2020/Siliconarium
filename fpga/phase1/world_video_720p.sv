@@ -198,14 +198,20 @@ module world_video_720p #(
         always_comb begin read0=5'd0; read1=5'd0; end
     end
 
+    logic [2:0] vdma_req_delay;
     always_ff @(posedge clk) begin
         if (reset) begin
             write_bank<=0; write_row<=0; row0<=0; row1<=0; bank_valid<=0; underrun<=0;
-            vdma_req_tog<=0; vdma_req_row<=0; vdma_vblank_tog<=0;
+            vdma_req_tog<=0; vdma_req_row<=0; vdma_vblank_tog<=0; vdma_req_delay<=0;
         end else begin
+            // Hold vdma_req_row stable for 3 pixel_clk cycles (~40 ns) before toggling
+            // vdma_req_tog so all 9 bits settle cleanly across the pixel_clk -> s_axi_aclk CDC.
             if (prefill || next_line) begin
                 vdma_req_row<=target_row;
-                vdma_req_tog<=~vdma_req_tog;
+                vdma_req_delay<=3'd3;
+            end else if (vdma_req_delay!=3'd0) begin
+                vdma_req_delay<=vdma_req_delay-3'd1;
+                if (vdma_req_delay==3'd1) vdma_req_tog<=~vdma_req_tog;
             end
             if (x==0 && y==720) begin
                 vdma_vblank_tog<=~vdma_vblank_tog;

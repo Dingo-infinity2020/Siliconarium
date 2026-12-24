@@ -821,6 +821,19 @@ static void draw_tile_overlay_transparent(uint16_t *fb, const uint16_t *pal,
 
 static uint8_t g_elev[GRID_W * GRID_H];
 static uint8_t g_elev_valid = 0;
+static unsigned g_vdma_eco = 80u;
+static unsigned g_vdma_era = 0u; /* 0=GROWTH, 1=CRISIS, 2=AWAKENING, 3=RENEWAL, 4=COLLAPSE */
+
+void vdma_set_eco_state(unsigned eco, unsigned era) {
+    g_vdma_eco = eco;
+    g_vdma_era = era;
+}
+
+static inline int hill_wave(int v) {
+    /* Smooth deterministic triangle wave in [-12, +12], zero trig/div */
+    int m = v & 31;
+    return (m < 16) ? (m - 8) : (24 - m);
+}
 
 static void build_elevation_field(const uint8_t *terrain) {
     for (int wy = 0; wy < GRID_H; wy++) {
@@ -830,22 +843,30 @@ static void build_elevation_field(const uint8_t *terrain) {
             unsigned n = (hash2d(wx + 41, wy + 29) & 15u);
             unsigned e;
             if (tv == 0u) e = 12u + (n & 7u);
-            else if (tv == 1u) e = 44u + (n & 15u);
-            else if (tv == 2u) e = 72u + (n & 15u);
+            else if (tv == 1u) e = 44u + (n & 11u);
+            else if (tv == 2u) e = 68u + (n & 11u);
             else if (tv == 3u) {
+                /* V18: Rich multi-octave valleys, rolling hills & inland plateaus! */
                 int near_w = (wx > 0 && terrain[ci - 1] <= 1u) || (wx + 1 < GRID_W && terrain[ci + 1] <= 1u) ||
                              (wy > 0 && terrain[ci - GRID_W] <= 1u) || (wy + 1 < GRID_H && terrain[ci + GRID_W] <= 1u);
-                int near_h = (wx > 0 && terrain[ci - 1] >= 4u) || (wx + 1 < GRID_W && terrain[ci + 1] >= 4u) ||
-                             (wy > 0 && terrain[ci - GRID_W] >= 4u) || (wy + 1 < GRID_H && terrain[ci + GRID_W] >= 4u);
-                e = near_w ? (92u + (n & 7u)) : (near_h ? (124u + (n & 11u)) : (106u + n));
+                int w1 = hill_wave(wx + (wy >> 1)) + hill_wave(wy - (wx >> 2));      /* broad ridge [-16..+16] */
+                int w2 = hill_wave((wx << 1) - wy) + hill_wave((wy << 1) + wx);      /* rolling hill [-16..+16] */
+                int raw = 112 + w1 * 3 + w2 + (int)(n & 7u);
+                /* Carve stepped flat plateau mesas where broad ridge is high */
+                if (raw > 148 && raw < 170) raw = 166;
+                if (near_w && raw > 106) raw = 96 + (int)(n & 7u);
+                if (raw < 72) raw = 72;
+                if (raw > 192) raw = 192;
+                e = (unsigned)raw;
             } else if (tv == 4u) {
                 int interior = (wx > 0 && terrain[ci - 1] >= 4u) && (wx + 1 < GRID_W && terrain[ci + 1] >= 4u) &&
                                (wy > 0 && terrain[ci - GRID_W] >= 4u) && (wy + 1 < GRID_H && terrain[ci + GRID_W] >= 4u);
-                e = interior ? (172u + (n & 15u)) : (144u + (n & 15u));
+                int w1 = hill_wave(wx + wy);
+                e = (unsigned)(interior ? (196 + w1) : (164 + w1));
             } else {
                 int interior = (wx > 0 && terrain[ci - 1] >= 5u) && (wx + 1 < GRID_W && terrain[ci + 1] >= 5u) &&
                                (wy > 0 && terrain[ci - GRID_W] >= 5u) && (wy + 1 < GRID_H && terrain[ci + GRID_W] >= 5u);
-                e = interior ? (228u + (n & 15u)) : (198u + (n & 15u));
+                e = interior ? (234u + (n & 15u)) : (208u + (n & 15u));
             }
             g_elev[ci] = (uint8_t)(e > 255u ? 255u : e);
         }
@@ -984,30 +1005,45 @@ static void draw_terrain_cell_to_base(uint16_t *fb, uint32_t *fb32, const uint16
                     }
                 }
             }
-        } else if (tv >= 4u && bv == 0u) {
-            // Cartographic Atlas hypsometric shading + 1px soft contour lines + NW hillshading
+        } else if (tv >= 3u && bv == 0u) {
+            // V18 Dramatic Diorama Relief across ALL land (valleys, rolling hills, plateaus, cliffs & snow peaks)
             unsigned ci = (unsigned)(wy * GRID_W + wx);
-            uint8_t e_c = g_elev_valid ? g_elev[ci] : (tv >= 5u ? 210u : 156u);
+            uint8_t e_c = g_elev_valid ? g_elev[ci] : (tv >= 5u ? 220u : (tv == 4u ? 176u : 112u));
             uint8_t b_c = elev_band(e_c);
             uint8_t e_n = (wy > 0 && g_elev_valid) ? g_elev[ci - GRID_W] : e_c;
             uint8_t e_s = (wy + 1 < GRID_H && g_elev_valid) ? g_elev[ci + GRID_W] : e_c;
             uint8_t e_w = (wx > 0 && g_elev_valid) ? g_elev[ci - 1] : e_c;
             uint8_t e_e = (wx + 1 < GRID_W && g_elev_valid) ? g_elev[ci + 1] : e_c;
 
-            uint16_t tint = (b_c <= 4u) ? pal[124] : ((b_c == 5u) ? pal[115] : ((b_c == 6u) ? pal[117] : pal[118]));
             int slope = ((int)e_n - (int)e_s) + ((int)e_w - (int)e_e);
+            uint16_t tint;
+            if (g_vdma_era == 4u && tv == 3u) {
+                tint = pack565(22, 34, 11); /* Ecological Collapse parched ochre earth */
+            } else if (b_c <= 2u) {
+                tint = pal[12];  /* cool deep valley meadow */
+            } else if (b_c == 3u) {
+                tint = pal[10];  /* lush lowland grass */
+            } else if (b_c == 4u) {
+                tint = pal[11];  /* warm sunlit rolling hill */
+            } else if (b_c == 5u) {
+                tint = (tv >= 4u) ? pal[115] : pack565(18, 40, 14); /* plateau sage-rock / highland terrace */
+            } else if (b_c == 6u) {
+                tint = pal[117]; /* slate-limestone ridge */
+            } else {
+                tint = pal[118]; /* bright snow-dusted peak */
+            }
             for (int r = 0; r < max_r; r++) {
                 uint16_t *row = fb + (base_row + r) * (int)VDMA_W + bx;
                 for (int c = 0; c < 8; c++) {
-                    uint16_t px = blend565_50(row[c], tint);
-                    if (slope > 18) px = lift565_sun(px);
-                    else if (slope < -18) px = shadow565_soft(px);
+                    uint16_t px = (tv >= 4u || b_c != 3u || g_vdma_era == 4u) ? blend565_50(row[c], tint) : row[c];
+                    if (slope > 12) px = lift565_sun(px);
+                    else if (slope < -12) px = shadow565_soft(px);
                     row[c] = px;
                 }
             }
             // Stepped terraced stone quarry bench OR transformed green-gold mountain terraced farmland!
             uint8_t ql = quarry ? quarry[ci] : 0u;
-            if ((ql & 0x80u) && max_r == 8) {
+            if (tv >= 4u && (ql & 0x80u) && max_r == 8) {
                 uint16_t t_crop = pal[41];
                 uint16_t t_gold = pal[148];
                 uint16_t t_lip  = pal[113];
@@ -1020,7 +1056,7 @@ static void draw_terrain_cell_to_base(uint16_t *fb, uint32_t *fb32, const uint16
                         r1[c] = t_lip;
                     }
                 }
-            } else if (ql > 0u && max_r == 8) {
+            } else if (tv >= 4u && ql > 0u && max_r == 8) {
                 uint16_t q_cut = pal[125];
                 uint16_t q_step = pal[113];
                 for (int r = 2; r < 8; r += 2) {
@@ -1033,11 +1069,11 @@ static void draw_terrain_cell_to_base(uint16_t *fb, uint32_t *fb32, const uint16
                     }
                 }
             }
-            // V13 Miniature Diorama 3D Relief: cliff skirts (S/E drop) + sunlit NW ridges + contour lines
+            // V18 Strong 3D Diorama Relief: 3px rocky south cliff skirt + sunlit NW ridge + contour lines
             uint16_t contour = pal[112];
-            uint16_t cliff_d = pack565(9, 14, 9);
-            uint16_t cliff_m = pal[125];
-            uint16_t ridge_h = pack565(28, 52, 20);
+            uint16_t cliff_d = pack565(6, 10, 8);
+            uint16_t cliff_m = pal[113];
+            uint16_t ridge_h = pack565(29, 58, 22);
             if (wy > 0 && elev_band(e_n) < b_c) {
                 uint16_t *top = fb + base_row * (int)VDMA_W + bx;
                 for (int c = 0; c < 8; c++) top[c] = blend565_50(top[c], ridge_h);
@@ -1046,9 +1082,12 @@ static void draw_terrain_cell_to_base(uint16_t *fb, uint32_t *fb32, const uint16
                 for (int c = 0; c < 8; c++) top[c] = blend565_50(top[c], contour);
             }
             if (wy + 1 < GRID_H && elev_band(e_s) < b_c && max_r == 8) {
+                int drop = (int)b_c - (int)elev_band(e_s);
                 uint16_t *lip = fb + (base_row + 6) * (int)VDMA_W + bx;
                 uint16_t *bot = fb + (base_row + 7) * (int)VDMA_W + bx;
+                uint16_t *mid = (drop >= 2 || tv >= 4u) ? (fb + (base_row + 5) * (int)VDMA_W + bx) : 0;
                 for (int c = 0; c < 8; c++) {
+                    if (mid) mid[c] = blend565_50(mid[c], pal[116]);
                     lip[c] = blend565_50(lip[c], cliff_m);
                     bot[c] = blend565_50(bot[c], cliff_d);
                 }
@@ -1539,7 +1578,9 @@ void vdma_render_world(
     int need_rebuild = !g_base_valid || (view_mode != g_base_view) || (eclipse != g_base_eclipse) ||
                        (tod != g_base_tod) || wx_changed ||
                        (!is_global && ((cam_x != g_base_cam_x) || (cam_y != g_base_cam_y) || (tree_stage != g_base_tree_stage)));
-    int water_step = (g_base_valid && wstep != g_base_wstep);
+    /* V18 FIX: Disable 10 Hz 1/8-band horizontal water sweep that caused flickering horizontal stripes!
+     * Ocean stays calm & razor-stable while ships, wakes, fish, NPCs, carts, bubbles & kites animate crisply. */
+    int water_step = 0;
     if (need_rebuild) {
         if (is_global) {
             rebuild_global_layer(terrain, res, amt, bldg, owner, territory, wphase, eclipse, view_mode);
