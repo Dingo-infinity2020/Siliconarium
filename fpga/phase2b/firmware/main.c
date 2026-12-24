@@ -5,6 +5,7 @@
 #include <string.h>
 #include "quickjs.h"
 #include "model_constants.h"
+#include "world_primitives.h"
 
 #define MAP_BRIDGE 0x40610000u
 #define VDMA_BASE  0x40620000u
@@ -63,6 +64,7 @@ extern void vdma_render_world(
     const uint8_t *ent_buf, unsigned ent_count,
     const uint8_t *part_buf, unsigned part_count,
     const uint8_t *cart_buf, unsigned cart_count,
+    const uint8_t *bub_buf, unsigned bub_count,
     unsigned pop, unsigned year, unsigned tribes, unsigned vitality,
     unsigned stone_total,
     unsigned bridges, unsigned ships, unsigned carts_total,
@@ -80,6 +82,53 @@ static CargoCart g_carts[MAX_CARTS];
 static uint8_t g_cart_pkt[MAX_CARTS * 6];
 static unsigned g_bridge_count = 0;
 static unsigned g_shipyard_count = 0;
+
+/* V9 EventBubbles + Compact NPC Memory / Utility AI + Dog Owner Binding */
+typedef struct {
+    uint8_t alive, kind, age, ttl, tribe;
+    int16_t x, y; /* World pixels (8 px/tile, 0..1279 x 0..719) */
+} EventBubble;
+static EventBubble g_bubbles[MAX_BUBBLES];
+static uint8_t     g_bub_pkt[MAX_BUBBLES * 6];
+static unsigned    g_bub_cursor = 0;
+static unsigned    g_bub_total[BUB_KIND_COUNT];
+
+typedef struct {
+    uint8_t curiosity;
+    uint8_t flags; /* bit0=seen_sea, bit1=seen_peak, bits2..3=goal (0=none,1=sea,2=peak) */
+    uint8_t gx;
+    uint8_t gy;
+} NpcMem;
+static NpcMem  g_npc_mem[MAX_NPCS];
+static int16_t g_dog_owner[MAX_ANIMALS];
+static uint8_t g_dog_state[MAX_ANIMALS]; /* bit0=away, bits1..7=heart cooldown */
+static int     g_v9_init = 0;
+static int     g_prev_tree_stage = -1;
+static unsigned g_seen_sea_count = 0;
+static unsigned g_seen_peak_count = 0;
+static unsigned g_dog_reunion_count = 0;
+
+static uint16_t g_bub_alive_mask = 0;
+
+static void spawn_event_bubble(uint8_t kind, uint8_t tribe, int wx_px, int wy_px) {
+    if (kind == BUB_NONE || kind >= BUB_KIND_COUNT) return;
+    if (wx_px < 4) wx_px = 4;
+    if (wx_px > GRID_W * 8 - 4) wx_px = GRID_W * 8 - 4;
+    if (wy_px < 8) wy_px = 8;
+    if (wy_px > GRID_H * 8 - 4) wy_px = GRID_H * 8 - 4;
+    unsigned idx = g_bub_cursor;
+    EventBubble *b = &g_bubbles[idx];
+    g_bub_cursor = (idx + 1u) % MAX_BUBBLES;
+    b->alive = 1;
+    b->kind  = kind;
+    b->age   = 0;
+    b->ttl   = 52;
+    b->tribe = tribe;
+    b->x     = (int16_t)wx_px;
+    b->y     = (int16_t)wy_px;
+    g_bub_alive_mask |= (uint16_t)(1u << idx);
+    g_bub_total[kind]++;
+}
 static unsigned total_stone_stock(void) {
     int32_t sum = 0;
     for (int t = 1; t <= MAX_TRIBES; t++) sum += g_tribe_stone[t];
@@ -3423,6 +3472,7 @@ static void update_engineering_v7(uint32_t tick, int cam_x, int cam_y, unsigned 
                             }
                             g_tribe_stone[t] -= 20;
                             spawn_particle_raw((x + 1) * 8 + 4, y * 8 + 4, 0, -1, 10, 18);
+                            spawn_event_bubble(BUB_BRIDGE, (uint8_t)t, (x + 1) * 8 + 4, y * 8);
                             built = 1;
                             break;
                         } else break;
@@ -3476,6 +3526,7 @@ static void update_engineering_v7(uint32_t tick, int cam_x, int cam_y, unsigned 
                             live.owner[ci] = (uint8_t)t;
                             g_tribe_stone[t] -= 12;
                             g_shipyard_count++;
+                            spawn_event_bubble(BUB_DOCK, (uint8_t)t, x * 8 + 4, y * 8);
                             if (live.tribe_boats[t] < 3 && total_ships_alive() < 15u) {
                                 for (int bid = 0; bid < MAX_BOATS; bid++) {
                                     if (!live.boat_alive[bid]) {
@@ -3488,6 +3539,7 @@ static void update_engineering_v7(uint32_t tick, int cam_x, int cam_y, unsigned 
                                         live.boat_facing[bid] = 1;
                                         live.boat_timer[bid] = 60;
                                         live.tribe_boats[t]++;
+                                        spawn_event_bubble(BUB_SHIP, (uint8_t)t, wx * 8 + 4, wy * 8);
                                         break;
                                     }
                                 }
@@ -3559,6 +3611,7 @@ static void update_engineering_v7(uint32_t tick, int cam_x, int cam_y, unsigned 
                     live.tribe_cap_x[nt] = (uint8_t)fx;
                     live.tribe_cap_y[nt] = (uint8_t)fy;
                     if (g_tribe_stone[nt] < 16) g_tribe_stone[nt] = 16;
+                    spawn_event_bubble(BUB_SCHISM, (uint8_t)nt, fx * 8 + 4, fy * 8 - 4);
                     int moved = 0;
                     for (int id = 0; id < MAX_NPCS && moved < 6; id++) {
                         if (live.npc_alive[id] && live.npc_tribe[id] == (uint8_t)dom_t &&
@@ -3631,9 +3684,169 @@ static void update_engineering_v7(uint32_t tick, int cam_x, int cam_y, unsigned 
     *out_cart_cnt = vis_c;
 }
 
+static void update_v9_ai_and_bubbles(uint32_t tick, int cam_x, int cam_y, unsigned tree_stage, unsigned *out_bub_cnt) {
+    if (!g_v9_init) {
+        g_v9_init = 1;
+        for (int i = 0; i < MAX_NPCS; i++) {
+            uint32_t h = (uint32_t)(i * 2654435761u) ^ 0x9e3779b9u;
+            g_npc_mem[i].curiosity = (uint8_t)(60u + (h % 196u)); /* 60..255 */
+            g_npc_mem[i].flags = 0;
+            g_npc_mem[i].gx = 0;
+            g_npc_mem[i].gy = 0;
+        }
+        for (int a = 0; a < MAX_ANIMALS; a++) {
+            g_dog_owner[a] = -1;
+            g_dog_state[a] = 0;
+        }
+        g_prev_tree_stage = (int)tree_stage;
+    }
+
+    /* 1. World Tree upgrade bubble */
+    if ((int)tree_stage > g_prev_tree_stage) {
+        g_prev_tree_stage = (int)tree_stage;
+        for (int i = 0; i < GRID_W * GRID_H; i++) {
+            if (live.resource[i] == RESOURCE_WORLD_TREE) {
+                spawn_event_bubble(BUB_TREE, 0, (i % GRID_W) * 8 + 4, (i / GRID_W) * 8 - 8);
+                break;
+            }
+        }
+    }
+
+    /* 2. Cache-friendly contiguous Utility AI + Individual Memory (16 NPCs/tick, 1 packed struct) */
+    static uint32_t g_last_bub_tick[BUB_KIND_COUNT];
+    if ((tick & 3u) == 0u) {
+        int base = (int)(((tick >> 2) & 15u) * 16u);
+        for (int id = base; id < base + 16 && id < MAX_NPCS; id++) {
+            if (!live.npc_alive[id]) continue;
+            int tx = live.npc_x[id] >> FP_SHIFT;
+            int ty = live.npc_y[id] >> FP_SHIFT;
+            if (tx < 1 || tx >= GRID_W - 1 || ty < 1 || ty >= GRID_H - 1) continue;
+            int ci = ty * GRID_W + tx;
+            uint8_t tr = live.npc_tribe[id];
+            NpcMem *m = &g_npc_mem[id];
+
+            if (!(m->flags & 1u)) {
+                if (live.terrain[ci - 1] <= 1u || live.terrain[ci + 1] <= 1u ||
+                    live.terrain[ci - GRID_W] <= 1u || live.terrain[ci + GRID_W] <= 1u) {
+                    m->flags = (uint8_t)((m->flags | 1u) & 0xf3u);
+                    g_seen_sea_count++;
+                    if (tick >= g_last_bub_tick[BUB_SEA] + 10u) {
+                        g_last_bub_tick[BUB_SEA] = tick;
+                        spawn_event_bubble(BUB_SEA, tr, live.npc_x[id] >> 1, (live.npc_y[id] >> 1) - 4);
+                    }
+                }
+            }
+            if (!(m->flags & 2u) && live.terrain[ci] >= 4u) {
+                m->flags |= 2u;
+                if (((m->flags >> 2) & 3u) == 2u) m->flags &= 0xf3u;
+                g_seen_peak_count++;
+                if (tick >= g_last_bub_tick[BUB_PEAK] + 12u) {
+                    g_last_bub_tick[BUB_PEAK] = tick;
+                    spawn_event_bubble(BUB_PEAK, tr, live.npc_x[id] >> 1, (live.npc_y[id] >> 1) - 4);
+                }
+            }
+
+            if (live.npc_hunger[id] < 115 && m->curiosity >= 165 && live.npc_age[id] >= NPC_CHILD_AGE_TICKS) {
+                uint8_t seen_sea = (m->flags & 1u);
+                uint8_t seen_pk  = (m->flags & 2u);
+                uint8_t want_sea = (!seen_sea && ((id & 1) == 0 || seen_pk));
+                uint8_t want_pk  = (!seen_pk && !want_sea);
+                if (want_sea || want_pk) {
+                    int sx = 16 + (int)((tick * 19u + (unsigned)id * 31u) & 127u);
+                    int sy = 13 + (int)((tick * 13u + (unsigned)id * 29u) & 63u);
+                    uint8_t st = live.terrain[sy * GRID_W + sx];
+                    if ((want_sea && st <= 1u) || (want_pk && st >= 4u)) {
+                        m->flags = (uint8_t)((m->flags & 0xf3u) | (want_sea ? 4u : 8u));
+                        m->gx = (uint8_t)sx;
+                        m->gy = (uint8_t)sy;
+                    }
+                }
+            } else {
+                m->flags &= 0xf3u;
+            }
+
+            if ((m->flags >> 2) & 3u) {
+                int dx = (int)m->gx - tx;
+                int dy = (int)m->gy - ty;
+                if (dx != 0) live.npc_vx[id] = (dx > 0) ? 1 : -1;
+                if (dy != 0) live.npc_vy[id] = (dy > 0) ? 1 : -1;
+            }
+        }
+    }
+
+    /* 3. Lightweight Companion Dog owner binding & heart reunion (O(1) per dog, zero full-scan) */
+    if ((tick & 3u) == 2u) {
+        int dbase = (int)(((tick >> 2) & 7u) * 16u);
+        for (int aid = dbase; aid < dbase + 16 && aid < MAX_ANIMALS; aid++) {
+            if (!live.anim_alive[aid] || live.anim_species[aid] != ANIMAL_DOG) continue;
+            uint8_t ds = g_dog_state[aid];
+            uint8_t cd = ds >> 1;
+            if (cd > 8) cd -= 8; else cd = 0;
+            uint8_t away = ds & 1u;
+            int oid = g_dog_owner[aid];
+            if (oid < 0 || oid >= MAX_NPCS || !live.npc_alive[oid]) {
+                /* O(1) deterministic candidate probe instead of scanning 128-1024 NPCs */
+                int cand = (int)((tick + (unsigned)aid * 13u) & 63u);
+                if (live.npc_alive[cand]) {
+                    g_dog_owner[aid] = (int16_t)cand;
+                    oid = cand;
+                    away = 0;
+                }
+            }
+            if (oid >= 0 && oid < MAX_NPCS && live.npc_alive[oid]) {
+                int dx = (int)live.npc_x[oid] - (int)live.anim_x[aid];
+                int dy = (int)live.npc_y[oid] - (int)live.anim_y[aid];
+                int adx = dx < 0 ? -dx : dx;
+                int ady = dy < 0 ? -dy : dy;
+                if (adx > 40 || ady > 40) {
+                    away = 1;
+                    live.anim_vx[aid] = (int8_t)(dx > 6 ? 2 : (dx < -6 ? -2 : 0));
+                    live.anim_vy[aid] = (int8_t)(dy > 6 ? 2 : (dy < -6 ? -2 : 0));
+                } else if (away && adx <= 24 && ady <= 24 && cd == 0) {
+                    away = 0;
+                    cd = 60;
+                    g_dog_reunion_count++;
+                    spawn_event_bubble(BUB_HEART, live.anim_tribe[aid], live.anim_x[aid] >> 1, (live.anim_y[aid] >> 1) - 4);
+                }
+            }
+            g_dog_state[aid] = (uint8_t)((cd << 1) | away);
+        }
+    }
+
+    /* 4. Age bubbles & pack visible ones (fast bitmask skip when empty) */
+    unsigned bvis = 0;
+    uint16_t mask = g_bub_alive_mask;
+    if (mask) {
+        int cam_px_x = cam_x * 8, cam_px_y = cam_y * 8;
+        for (int i = 0; i < MAX_BUBBLES; i++) {
+            uint16_t bit = (uint16_t)(1u << i);
+            if (!(mask & bit)) continue;
+            EventBubble *b = &g_bubbles[i];
+            if (++b->age >= b->ttl) {
+                b->alive = 0;
+                g_bub_alive_mask &= (uint16_t)~bit;
+                continue;
+            }
+            int sx = (int)b->x - cam_px_x + 16;
+            int sy = (int)b->y - cam_px_y + 16;
+            if (sx >= 16 && sx < SCREEN_W + 16 && sy >= 16 && sy < SCREEN_H + 16) {
+                uint8_t *bp = g_bub_pkt + bvis * 6u;
+                bp[0] = (uint8_t)(sx & 0xff);
+                bp[1] = (uint8_t)((sx >> 8) & 0xff);
+                bp[2] = (uint8_t)(sy & 0xff);
+                bp[3] = (uint8_t)((sy >> 8) & 0xff);
+                bp[4] = (uint8_t)((b->kind & 0x0fu) | ((b->tribe & 0x07u) << 4));
+                bp[5] = b->age;
+                bvis++;
+            }
+        }
+    }
+    if (out_bub_cnt) *out_bub_cnt = bvis;
+}
+
 int main(void) {
     board_init(); setvbuf(stdout, NULL, _IONBF, 0);
-    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M3_PLY2D_V8\r\n");
+    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M3_PLY2D_V9\r\n");
     JSRuntime *runtime = JS_NewRuntime();
     if (!runtime) { printf("FAULT runtime allocation\r\n"); return 1; }
     JS_SetMemoryLimit(runtime, 96 * 1024 * 1024); JS_SetMaxStackSize(runtime, 512 * 1024);
@@ -3702,6 +3915,7 @@ int main(void) {
     unsigned speed_idx = 0;
     int repro_locked = 0;
     int pause_dirty = 1;
+    static uint32_t p_vis = 0, p_eng = 0, p_v9 = 0, p_vdma = 0, p_step = 0;
     for (;;) {
         uint32_t tick = field_atom(ctx, world, atoms.tick);
         unsigned pop = field_atom(ctx, world, atoms.totalPop);
@@ -3717,12 +3931,20 @@ int main(void) {
             project_and_publish(ctx, world, tick, pop, year, stage, vitality, 1, &full_hash, &map_hash);
         }
         if (do_render) {
+            uint32_t mt0 = (((volatile uint32_t *)0x40610000u)[1] >> 16) & 0x7fffu;
             send_visual_frame(ctx, world, tick, 0);
+            uint32_t mt1 = (((volatile uint32_t *)0x40610000u)[1] >> 16) & 0x7fffu;
+            p_vis += (mt1 - mt0) & 0x7fffu;
             if (g_m2_active) {
                 unsigned l_flash = field_atom(ctx, world, atoms.lightningFlash);
                 unsigned l_zone = (unsigned)i32_atom(ctx, world, atoms.lightningZone);
                 unsigned cart_vis = 0;
+                unsigned bub_vis = 0;
+                uint32_t mt2 = (((volatile uint32_t *)0x40610000u)[1] >> 16) & 0x7fffu;
                 update_engineering_v7(tick, g_last_cam_x, g_last_cam_y, &cart_vis);
+                uint32_t mt3 = (((volatile uint32_t *)0x40610000u)[1] >> 16) & 0x7fffu;
+                update_v9_ai_and_bubbles(tick, g_last_cam_x, g_last_cam_y, stage, &bub_vis);
+                uint32_t mt4 = (((volatile uint32_t *)0x40610000u)[1] >> 16) & 0x7fffu;
                 unsigned ships_now = total_ships_alive();
                 unsigned carts_now = total_carts_alive();
                 vdma_render_world(
@@ -3734,9 +3956,14 @@ int main(void) {
                     vis_packet + 10, g_last_ent_cnt,
                     vis_packet + 10 + g_last_ent_cnt * 6u, g_last_part_cnt,
                     g_cart_pkt, cart_vis,
+                    g_bub_pkt, bub_vis,
                     pop, year, tribes, vitality, total_stone_stock(),
                     g_bridge_count, ships_now, carts_now,
                     g_auto_cam, speed_idx, repro_locked, view_mode);
+                uint32_t mt5 = (((volatile uint32_t *)0x40610000u)[1] >> 16) & 0x7fffu;
+                p_eng  += (mt3 - mt2) & 0x7fffu;
+                p_v9   += (mt4 - mt3) & 0x7fffu;
+                p_vdma += (mt5 - mt4) & 0x7fffu;
                 if (!is_paused && (tick == 60u || tick == 240u || tick == 600u || tick == 900u || tick == 1200u)) {
                     uint32_t vf = 0, vfull = 0, vdv = 0, vund = 0;
                     uint32_t pr = 0, pw = 0, pe = 0, px = 0, ph = 0, pwt = 0, pt = 0;
@@ -3753,6 +3980,14 @@ int main(void) {
                     printf("VDMA PROF T=%lu WAIT=%lu REST=%lu WATER=%lu ENT=%lu WX=%lu HUD=%lu\r\n",
                         (unsigned long)tick, (unsigned long)pwt, (unsigned long)pr, (unsigned long)pw,
                         (unsigned long)pe, (unsigned long)px, (unsigned long)ph);
+                    printf("MAIN PROF T=%lu VIS=%lu ENG=%lu V9=%lu VDMA=%lu STEP=%lu\r\n",
+                        (unsigned long)tick, (unsigned long)p_vis, (unsigned long)p_eng,
+                        (unsigned long)p_v9, (unsigned long)p_vdma, (unsigned long)p_step);
+                    printf("V9 STATS T=%lu SEA=%u PEAK=%u REUNION=%u BUB=%u/%u/%u/%u/%u/%u/%u/%u\r\n",
+                        (unsigned long)tick, g_seen_sea_count, g_seen_peak_count, g_dog_reunion_count,
+                        g_bub_total[BUB_SCHISM], g_bub_total[BUB_BRIDGE], g_bub_total[BUB_DOCK],
+                        g_bub_total[BUB_SHIP], g_bub_total[BUB_TREE], g_bub_total[BUB_SEA],
+                        g_bub_total[BUB_HEART], g_bub_total[BUB_PEAK]);
                 }
             }
             if (is_paused) pause_dirty = 0;
@@ -3837,7 +4072,10 @@ int main(void) {
             continue;
         }
         for (unsigned s = 0; s < steps; s++) {
+            uint32_t st0 = (((volatile uint32_t *)0x40610000u)[1] >> 16) & 0x7fffu;
             step_tick_c(ctx, world);
+            uint32_t st1 = (((volatile uint32_t *)0x40610000u)[1] >> 16) & 0x7fffu;
+            p_step += (st1 - st0) & 0x7fffu;
             uint32_t next_tick = tick + s + 1u;
             printf("TICK %lu\r\n", (unsigned long)next_tick);
             if (next_tick % 5 == 0) break;

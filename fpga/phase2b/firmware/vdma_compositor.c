@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "font5x7_rom.h"
+#include "world_primitives.h"
 
 #define VDMA_BASE   0x40620000u
 #define VDMA_BANK0  0x8F000000u
@@ -1204,6 +1205,77 @@ static void draw_hud_line_diff(uint16_t *fb, int y0, const char *str, char *cach
     }
 }
 
+/* V9 compact 7x7 pixel EventBubble renderer (zero giant text boxes, dark outline + icon). */
+static void draw_event_bubble_oam(uint16_t *fb, int sx, int sy, unsigned kind,
+                                  unsigned tribe, unsigned age, int max_y, DirtyRect *dr) {
+    if (kind == BUB_NONE || kind >= BUB_KIND_COUNT) return;
+    int bx = sx - 3;
+    int by = sy - 7 - (int)(age >> 2); /* Float gently upward 1 px every 4 ticks */
+    if (bx < 0 || by < 0 || bx + 7 > (int)VDMA_W || by + 7 > max_y) return;
+
+    uint16_t outline = pack565(4, 7, 6);
+    uint16_t bg      = pack565(29, 57, 27); /* Soft warm parchment (never harsh pure white) */
+    uint16_t fg      = pack565(28, 12, 12);
+    if (kind == BUB_SCHISM) {
+        fg = (tribe > 0u && tribe < 7u) ? g_dye565[tribe * 4u + 2u] : pack565(28, 18, 6);
+    } else if (kind == BUB_BRIDGE) {
+        fg = pack565(18, 36, 18); /* Carved stone */
+    } else if (kind == BUB_DOCK) {
+        fg = pack565(20, 26, 8);  /* Timber/anchor */
+    } else if (kind == BUB_SHIP) {
+        fg = pack565(12, 34, 28); /* Ocean sail */
+    } else if (kind == BUB_TREE) {
+        fg = pack565(10, 50, 12); /* World Tree emerald */
+    } else if (kind == BUB_SEA) {
+        fg = pack565(6, 40, 29);  /* Sea wave cyan-blue */
+    } else if (kind == BUB_HEART) {
+        fg = pack565(30, 16, 18); /* Warm rose heart */
+    } else if (kind == BUB_PEAK) {
+        fg = pack565(16, 30, 20); /* Slate mountain peak */
+    }
+
+    for (int py = 0; py < 7; py++) {
+        uint16_t *row = fb + (by + py) * (int)VDMA_W + bx;
+        for (int px = 0; px < 7; px++) {
+            int corner = ((px == 0 || px == 6) && (py == 0 || py == 6));
+            if (corner) continue;
+            int edge = (px == 0 || px == 6 || py == 0 || py == 6);
+            row[px] = edge ? outline : bg;
+        }
+    }
+    /* Tiny tail dot directly below bubble */
+    if (by + 7 < max_y) {
+        fb[(by + 7) * (int)VDMA_W + bx + 3] = outline;
+    }
+
+    /* 5x5 pixel icons inside (offset +1,+1) */
+    static const uint8_t ICONS[BUB_KIND_COUNT][5] = {
+        { 0x00, 0x00, 0x00, 0x00, 0x00 }, /* BUB_NONE */
+        { 0x08, 0x0E, 0x0E, 0x08, 0x08 }, /* BUB_SCHISM: flag */
+        { 0x00, 0x1F, 0x11, 0x11, 0x00 }, /* BUB_BRIDGE: arch */
+        { 0x04, 0x0E, 0x04, 0x15, 0x0E }, /* BUB_DOCK: anchor */
+        { 0x04, 0x06, 0x07, 0x1F, 0x0E }, /* BUB_SHIP: sail */
+        { 0x04, 0x0E, 0x1F, 0x04, 0x04 }, /* BUB_TREE: tree */
+        { 0x00, 0x0A, 0x15, 0x00, 0x0A }, /* BUB_SEA: waves */
+        { 0x0A, 0x1F, 0x1F, 0x0E, 0x04 }, /* BUB_HEART: heart */
+        { 0x04, 0x0E, 0x0E, 0x1F, 0x1F }, /* BUB_PEAK: peak */
+    };
+    for (int iy = 0; iy < 5; iy++) {
+        uint8_t bits = ICONS[kind][iy];
+        uint16_t *row = fb + (by + 1 + iy) * (int)VDMA_W + (bx + 1);
+        for (int ix = 0; ix < 5; ix++) {
+            if (bits & (1u << (4 - ix))) row[ix] = fg;
+        }
+    }
+
+    if (dr) {
+        dr->x0 = (int16_t)bx;
+        dr->y0 = (int16_t)by;
+        dr->x1 = (int16_t)(bx + 7);
+        dr->y1 = (int16_t)(by + 8 < max_y ? by + 8 : max_y);
+    }
+}
+
 static void draw_cargo_cart_oam(uint16_t *fb, int sx, int sy, unsigned cargo_type,
                                 unsigned tribe, int max_y, DirtyRect *dr) {
     // Crisp 7x5 wooden cargo cart with ink wheels, timber bed & visible stone/grain load
@@ -1332,6 +1404,7 @@ void vdma_render_world(
     const uint8_t *ent_buf, unsigned ent_count,
     const uint8_t *part_buf, unsigned part_count,
     const uint8_t *cart_buf, unsigned cart_count,
+    const uint8_t *bub_buf, unsigned bub_count,
     unsigned pop, unsigned year, unsigned tribes, unsigned vitality,
     unsigned stone_total,
     unsigned bridges, unsigned ships, unsigned carts_total,
@@ -1601,6 +1674,42 @@ void vdma_render_world(
             if (dr.x1 > dr.x0 && dr.y1 > dr.y0) {
                 if (!did_full) dcache_flush_rect(back_addr, dr.x0, dr.y0, dr.x1, dr.y1);
                 if (new_cnt < MAX_RECTS) g_prev_rects[back_bank][new_cnt++] = dr;
+            }
+        }
+    }
+
+    // 3c. Draw V9 floating EventBubbles (crisp 7x7 icons, zero giant text boxes)
+    if (bub_buf && bub_count > 0u) {
+        for (unsigned i = 0; i < bub_count; i++) {
+            const uint8_t *bp = bub_buf + i * 6u;
+            int sx = (int)(bp[0] | ((unsigned)bp[1] << 8)) - 16;
+            int sy = (int)(bp[2] | ((unsigned)bp[3] << 8)) - 16;
+            unsigned kind = bp[4] & 0x0fu;
+            unsigned tribe = (bp[4] >> 4) & 0x07u;
+            unsigned age = bp[5];
+            if (!is_global) {
+                DirtyRect dr = { 0, 0, 0, 0 };
+                draw_event_bubble_oam(fb, sx, sy, kind, tribe, age, HUD_Y, &dr);
+                if (dr.x1 > dr.x0 && dr.y1 > dr.y0) {
+                    if (!did_full) dcache_flush_rect(back_addr, dr.x0, dr.y0, dr.x1, dr.y1);
+                    if (new_cnt < MAX_RECTS) g_prev_rects[back_bank][new_cnt++] = dr;
+                }
+            } else {
+                int gx = sx / 2 + cam_x * 4;
+                int gy = sy / 2 + cam_y * 4;
+                if (gx >= 0 && gx + 2 <= (int)VDMA_W && gy >= 0 && gy + 2 <= HUD_Y) {
+                    uint16_t col = (kind == BUB_HEART) ? pack565(30, 16, 18) :
+                                   (kind == BUB_SEA) ? pack565(6, 40, 29) : pack565(30, 56, 14);
+                    fb[gy * (int)VDMA_W + gx] = col;
+                    fb[gy * (int)VDMA_W + gx + 1] = col;
+                    fb[(gy + 1) * (int)VDMA_W + gx] = col;
+                    fb[(gy + 1) * (int)VDMA_W + gx + 1] = col;
+                    if (!did_full) dcache_flush_rect(back_addr, gx, gy, gx + 2, gy + 2);
+                    if (new_cnt < MAX_RECTS) {
+                        DirtyRect dr = { (int16_t)gx, (int16_t)gy, (int16_t)(gx + 2), (int16_t)(gy + 2) };
+                        g_prev_rects[back_bank][new_cnt++] = dr;
+                    }
+                }
             }
         }
     }
