@@ -76,10 +76,12 @@ typedef enum {
     BUB_TREE   = 5, /* World Tree upgraded */
     BUB_SEA    = 6, /* Curious NPC discovered the sea */
     BUB_HEART  = 7, /* Dog reunited with its owner */
-    BUB_PEAK   = 8  /* Curious NPC reached a mountain peak */
+    BUB_PEAK   = 8, /* Curious NPC reached a mountain peak */
+    BUB_STAR   = 9  /* V10 stargazing / astronomy milestone */
 } EventBubbleKind;
 
-#define BUB_KIND_COUNT 9
+#define BUB_KIND_COUNT 10
 #define MAX_BUBBLES    12
+#define MAX_KITES      6
 
 #endif

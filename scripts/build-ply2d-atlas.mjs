@@ -515,6 +515,63 @@ const SHADED_SPRITE_IDS = new Set([
   33, 34, 35, 36, 37, 52, 53, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65,
 ]);
 
+/* V10 Hand-crafted 26x24 Grand Castle Fortress (4 corner towers, crenellations,
+ * torch-lit arched gate & waving tribe dye banners). */
+const CASTLE_LEGEND = {
+  '.': 0xff, // transparent
+  'k': 0,    // dark ink outline
+  'W': 32 + 17, // sunlit limestone
+  'S': 17,      // mid stone wall
+  'D': 64 + 17, // shadowed stone wall
+  'G': 18,      // dark stone trim / gate arch
+  'g': 19,      // deep gate interior
+  'R': 149,     // warm torch / window glow
+  'r': 23,      // ember flame tip
+  'F': 0xf2,    // tribe dye primary banner
+  'f': 0xf1,    // tribe dye shaded banner
+  'B': 0xf3,    // tribe dye highlight
+  'P': 15,      // timber pole / roof beam
+};
+const CASTLE_ART_33 = [
+  "............PkBFF.........",
+  "............PkBf..........",
+  "............Pkk...........",
+  "..........kWWSWDk.........",
+  ".PkBF.....k.k.k.k.....PkBF",
+  ".PkBf.....kWSSSDk.....PkBf",
+  ".Pkk......kWSRSDk......Pkk",
+  "kWWSk.....kWSSSDk.....kWSD",
+  "k.k.k..kWWSWSSWDWDk...k.k.",
+  "kWSSk..k.k.k.k.k.k.k..kSSD",
+  "kWRSkkkkWSSSWSSWSSSkkkkSRD",
+  "kWSSkWWSSWSSWRWSSWSSWDkSSD",
+  "kWSSkWSSSSSSSWSSSSSSSDkSSD",
+  "kWSSkWSSWSSkGGDkSSWSSDkSSD",
+  "kWSSkWSSWSkGgggGkSSSSDkSSD",
+  "kWSSkWSSWSkGgggGkSSSSDkSSD",
+  "kWSSkWSSRSkGgggGkRSRSDkSSD",
+  "kWSSkWSSrSkGgggGkSrSSDkSSD",
+  "kWSSkWSSWSkGgggGkSSSSDkSSD",
+  "kWSSkWSSWSkGgggGkSSSSDkSSD",
+  "kDSDkDDSSSkGgggGkSSDDSkDDD",
+  "kDDDkDDDDDkGGGGDkDDDDDkDDD",
+  ".kkkkkkkkkkkkkkkkkkkkkkkk.",
+  "..........................",
+];
+function buildCastleSprite33() {
+  const w = 26, h = 24;
+  const pixels = new Array(w * h).fill(0xff);
+  for (let y = 0; y < h; y++) {
+    const row = CASTLE_ART_33[y] || "";
+    for (let x = 0; x < w; x++) {
+      const ch = row[x] || ".";
+      pixels[y * w + x] = (ch in CASTLE_LEGEND) ? CASTLE_LEGEND[ch] : 0xff;
+    }
+  }
+  return { w, h, pixels };
+}
+const CASTLE_SPRITE_33 = buildCastleSprite33();
+
 // Repack all sprites with V4 hierarchy updates
 const finalSpritePixels = [];
 for (const s of spriteMeta) {
@@ -533,6 +590,9 @@ for (const s of spriteMeta) {
     const sh = SHIP_SPRITES[s.index];
     w = sh.w; h = sh.h; ax = Math.floor(w / 2); ay = h - 2;
     pix = sh.pixels.slice();
+  } else if (s.index === 33) {
+    w = CASTLE_SPRITE_33.w; h = CASTLE_SPRITE_33.h; ax = Math.floor(w / 2); ay = h - 2;
+    pix = CASTLE_SPRITE_33.pixels.slice();
   } else if (s.index in TREE_RESIZE) {
     const [dw, dh] = TREE_RESIZE[s.index];
     pix = downsampleSprite(pix, w, h, dw, dh, true);

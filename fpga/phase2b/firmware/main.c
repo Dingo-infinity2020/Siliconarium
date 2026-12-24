@@ -65,6 +65,7 @@ extern void vdma_render_world(
     const uint8_t *part_buf, unsigned part_count,
     const uint8_t *cart_buf, unsigned cart_count,
     const uint8_t *bub_buf, unsigned bub_count,
+    const uint8_t *kite_buf, unsigned kite_count,
     unsigned pop, unsigned year, unsigned tribes, unsigned vitality,
     unsigned stone_total,
     unsigned bridges, unsigned ships, unsigned carts_total,
@@ -109,6 +110,16 @@ static unsigned g_seen_peak_count = 0;
 static unsigned g_dog_reunion_count = 0;
 
 static uint16_t g_bub_alive_mask = 0;
+
+/* V10 Fortress Moat Guard, Mountain Terraces & Daily Activities (O(1) / staggered) */
+static uint8_t  g_moat_mask[GRID_W * GRID_H];
+static unsigned g_moat_bridges = 0;
+static unsigned g_castles_seen = 0;
+static unsigned g_terrace_count = 0;
+static unsigned g_ski_count = 0;
+static unsigned g_kite_count = 0;
+static unsigned g_astro_count = 0;
+static uint8_t  g_kite_pkt[MAX_KITES * 6];
 
 static void spawn_event_bubble(uint8_t kind, uint8_t tribe, int wx_px, int wy_px) {
     if (kind == BUB_NONE || kind >= BUB_KIND_COUNT) return;
@@ -2143,7 +2154,21 @@ static JSValue update_npcs_c(JSContext *ctx, JSValueConst world, int argc, JSVal
                 }
             }
             if (q_found >= 0) {
-                if (g_quarry_lvl[q_found] < 3u) g_quarry_lvl[q_found]++;
+                uint8_t ql = g_quarry_lvl[q_found];
+                if (!(ql & 0x80u)) {
+                    if (ql < 4u) {
+                        g_quarry_lvl[q_found] = (uint8_t)(ql + 1u);
+                    }
+                    if (g_quarry_lvl[q_found] >= 4u) {
+                        /* V10: Sustained quarrying transforms stepped pit into terraced farmland (DIG_PASS) */
+                        g_quarry_lvl[q_found] = 0x84u;
+                        live.building[q_found] = BUILDING_FARM;
+                        live.owner[q_found] = (uint8_t)tribe;
+                        live.farm[q_found] = 3;
+                        live.building_hp[q_found] = 120;
+                        g_terrace_count++;
+                    }
+                }
                 g_tribe_stone[tribe]++;
                 spawn_particle_raw((q_found % GRID_W) * 8 + 4, (q_found / GRID_W) * 8 + 4, 0, -1, 6, 18);
             }
@@ -3444,7 +3469,47 @@ static unsigned total_ships_alive(void) {
 }
 
 static void update_engineering_v7(uint32_t tick, int cam_x, int cam_y, unsigned *out_cart_cnt) {
-    // 1. Multi-tile Stone Arch Bridges (BRG): span narrow straits (<=6 water tiles) when stone >= 20
+    // 0. V10 Fortress Moat Guard: mark moat water tiles around castles & allow <= 1 south drawbridge
+    if ((tick % 20u) == 4u) {
+        unsigned moat_b = 0, castles = 0;
+        for (int i = 0; i < GRID_W * GRID_H; i++) g_moat_mask[i] = 0;
+        for (int cy = 2; cy < GRID_H - 2; cy++) {
+            for (int cx = 2; cx < GRID_W - 2; cx++) {
+                int ci = cy * GRID_W + cx;
+                if (live.building[ci] != BUILDING_CASTLE) continue;
+                castles++;
+                int has_south_br = 0;
+                for (int dy = -2; dy <= 2; dy++) {
+                    for (int dx = -2; dx <= 2; dx++) {
+                        if (dx == 0 && dy == 0) continue;
+                        int mi = (cy + dy) * GRID_W + (cx + dx);
+                        if (live.terrain[mi] <= 1u) {
+                            g_moat_mask[mi] = 1u;
+                            if (live.building[mi] == BUILDING_BRIDGE) {
+                                if (dx == 0 && dy > 0 && !has_south_br) {
+                                    has_south_br = 1;
+                                    moat_b++;
+                                } else {
+                                    /* Remove unauthorized circular moat bridges */
+                                    live.building[mi] = BUILDING_NONE;
+                                }
+                            }
+                        }
+                    }
+                }
+                if (!has_south_br && live.terrain[(cy + 1) * GRID_W + cx] <= 1u &&
+                    live.building[(cy + 1) * GRID_W + cx] == BUILDING_NONE) {
+                    live.building[(cy + 1) * GRID_W + cx] = BUILDING_BRIDGE;
+                    live.owner[(cy + 1) * GRID_W + cx] = live.owner[ci];
+                    moat_b++;
+                }
+            }
+        }
+        g_moat_bridges = moat_b;
+        g_castles_seen = castles;
+    }
+
+    // 1. Multi-tile Stone Arch Bridges (BRG): span narrow non-moat straits (<=6 water tiles) when stone >= 20
     if ((tick % 20u) == 5u) {
         for (int t = 1; t <= MAX_TRIBES; t++) {
             if (!live.tribe_active[t] || g_tribe_stone[t] < 20) continue;
@@ -3458,11 +3523,12 @@ static void update_engineering_v7(uint32_t tick, int cam_x, int cam_y, unsigned 
                     if (x < 2 || x >= GRID_W - 8) continue;
                     int ci = y * GRID_W + x;
                     if (live.terrain[ci] < 2u) continue;
-                    // Look east for 2..6 water tiles ending at land
+                    // Look east for 1..6 non-moat water tiles ending at land
                     int span = 0;
                     for (int s = 1; s <= 7; s++) {
-                        uint8_t tv = live.terrain[y * GRID_W + x + s];
-                        if (tv <= 1u && live.building[y * GRID_W + x + s] == 0) span++;
+                        int si = y * GRID_W + x + s;
+                        uint8_t tv = live.terrain[si];
+                        if (tv <= 1u && live.building[si] == 0 && !g_moat_mask[si]) span++;
                         else if (tv >= 2u && span >= 1 && span <= 6) {
                             for (int k = 1; k <= span; k++) {
                                 int bi = y * GRID_W + x + k;
@@ -3684,7 +3750,8 @@ static void update_engineering_v7(uint32_t tick, int cam_x, int cam_y, unsigned 
     *out_cart_cnt = vis_c;
 }
 
-static void update_v9_ai_and_bubbles(uint32_t tick, int cam_x, int cam_y, unsigned tree_stage, unsigned *out_bub_cnt) {
+static void update_v9_ai_and_bubbles(uint32_t tick, int cam_x, int cam_y, unsigned tree_stage,
+                                     unsigned *out_bub_cnt, unsigned *out_kite_cnt) {
     if (!g_v9_init) {
         g_v9_init = 1;
         for (int i = 0; i < MAX_NPCS; i++) {
@@ -3771,6 +3838,20 @@ static void update_v9_ai_and_bubbles(uint32_t tick, int cam_x, int cam_y, unsign
                 if (dx != 0) live.npc_vx[id] = (dx > 0) ? 1 : -1;
                 if (dy != 0) live.npc_vy[id] = (dy > 0) ? 1 : -1;
             }
+            /* V10 Daily Activities (lightweight O(1) inside existing 16-NPC slice): SKI & ASTRO */
+            if (live.terrain[ci] >= 4u && m->curiosity >= 140u && ((tick + (unsigned)id) & 15u) == 0u) {
+                live.npc_vy[id] = 1;
+                live.npc_vx[id] = (int8_t)((id & 1) ? 1 : -1);
+                spawn_particle_raw(live.npc_x[id] >> 1, live.npc_y[id] >> 1, 0, -1, 5, 31);
+                g_ski_count++;
+            }
+            unsigned tod_now = g_last_eclipse ? 2u : ((tick / 160u) & 3u);
+            if ((tod_now == 1u || tod_now == 2u || g_last_eclipse) && m->curiosity >= 150u &&
+                tick >= g_last_bub_tick[BUB_STAR] + 14u) {
+                g_last_bub_tick[BUB_STAR] = tick;
+                g_astro_count++;
+                spawn_event_bubble(BUB_STAR, tr, live.npc_x[id] >> 1, (live.npc_y[id] >> 1) - 4);
+            }
         }
     }
 
@@ -3842,11 +3923,44 @@ static void update_v9_ai_and_bubbles(uint32_t tick, int cam_x, int cam_y, unsign
         }
     }
     if (out_bub_cnt) *out_bub_cnt = bvis;
+
+    /* 5. V10 Kite Flying (CLEAR/BREEZE): up to MAX_KITES visible curious NPCs/children */
+    unsigned kvis = 0;
+    int wx_tx = cam_x + 40;
+    int wx_ty = cam_y + 22;
+    if (wx_tx < 0) wx_tx = 0; if (wx_tx >= GRID_W) wx_tx = GRID_W - 1;
+    if (wx_ty < 0) wx_ty = 0; if (wx_ty >= GRID_H) wx_ty = GRID_H - 1;
+    int zx = wx_tx / 20; if (zx > 7) zx = 7;
+    int zy = wx_ty / 18; if (zy > 4) zy = 4;
+    uint8_t cam_wx = live.weather[zy * 8 + zx];
+    if (cam_wx <= 1u && !g_last_eclipse) {
+        int cam_px_x = cam_x * 8, cam_px_y = cam_y * 8;
+        int start = (int)((tick >> 4) & 31u);
+        for (int s = 0; s < 64 && kvis < MAX_KITES; s++) {
+            int id = (start + s) & 63;
+            if (!live.npc_alive[id]) continue;
+            if (g_npc_mem[id].curiosity < 165u && live.npc_age[id] >= NPC_CHILD_AGE_TICKS) continue;
+            int sx = (int)(live.npc_x[id] >> 1) - cam_px_x + 16;
+            int sy = (int)(live.npc_y[id] >> 1) - cam_px_y + 16;
+            if (sx >= 24 && sx < SCREEN_W + 8 && sy >= 32 && sy < SCREEN_H + 8) {
+                uint8_t *kp = g_kite_pkt + kvis * 6u;
+                kp[0] = (uint8_t)(sx & 0xff);
+                kp[1] = (uint8_t)((sx >> 8) & 0xff);
+                kp[2] = (uint8_t)(sy & 0xff);
+                kp[3] = (uint8_t)((sy >> 8) & 0xff);
+                kp[4] = live.npc_tribe[id] & 7u;
+                kp[5] = (uint8_t)((id * 11) & 255);
+                kvis++;
+            }
+        }
+        if (kvis > 0u && (tick & 15u) == 0u) g_kite_count += kvis;
+    }
+    if (out_kite_cnt) *out_kite_cnt = kvis;
 }
 
 int main(void) {
     board_init(); setvbuf(stdout, NULL, _IONBF, 0);
-    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M3_PLY2D_V9\r\n");
+    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M3_PLY2D_V10\r\n");
     JSRuntime *runtime = JS_NewRuntime();
     if (!runtime) { printf("FAULT runtime allocation\r\n"); return 1; }
     JS_SetMemoryLimit(runtime, 96 * 1024 * 1024); JS_SetMaxStackSize(runtime, 512 * 1024);
@@ -3940,10 +4054,11 @@ int main(void) {
                 unsigned l_zone = (unsigned)i32_atom(ctx, world, atoms.lightningZone);
                 unsigned cart_vis = 0;
                 unsigned bub_vis = 0;
+                unsigned kite_vis = 0;
                 uint32_t mt2 = (((volatile uint32_t *)0x40610000u)[1] >> 16) & 0x7fffu;
                 update_engineering_v7(tick, g_last_cam_x, g_last_cam_y, &cart_vis);
                 uint32_t mt3 = (((volatile uint32_t *)0x40610000u)[1] >> 16) & 0x7fffu;
-                update_v9_ai_and_bubbles(tick, g_last_cam_x, g_last_cam_y, stage, &bub_vis);
+                update_v9_ai_and_bubbles(tick, g_last_cam_x, g_last_cam_y, stage, &bub_vis, &kite_vis);
                 uint32_t mt4 = (((volatile uint32_t *)0x40610000u)[1] >> 16) & 0x7fffu;
                 unsigned ships_now = total_ships_alive();
                 unsigned carts_now = total_carts_alive();
@@ -3957,6 +4072,7 @@ int main(void) {
                     vis_packet + 10 + g_last_ent_cnt * 6u, g_last_part_cnt,
                     g_cart_pkt, cart_vis,
                     g_bub_pkt, bub_vis,
+                    g_kite_pkt, kite_vis,
                     pop, year, tribes, vitality, total_stone_stock(),
                     g_bridge_count, ships_now, carts_now,
                     g_auto_cam, speed_idx, repro_locked, view_mode);
@@ -3983,11 +4099,14 @@ int main(void) {
                     printf("MAIN PROF T=%lu VIS=%lu ENG=%lu V9=%lu VDMA=%lu STEP=%lu\r\n",
                         (unsigned long)tick, (unsigned long)p_vis, (unsigned long)p_eng,
                         (unsigned long)p_v9, (unsigned long)p_vdma, (unsigned long)p_step);
-                    printf("V9 STATS T=%lu SEA=%u PEAK=%u REUNION=%u BUB=%u/%u/%u/%u/%u/%u/%u/%u\r\n",
+                    printf("V9 STATS T=%lu SEA=%u PEAK=%u REUNION=%u BUB=%u/%u/%u/%u/%u/%u/%u/%u/%u\r\n",
                         (unsigned long)tick, g_seen_sea_count, g_seen_peak_count, g_dog_reunion_count,
                         g_bub_total[BUB_SCHISM], g_bub_total[BUB_BRIDGE], g_bub_total[BUB_DOCK],
                         g_bub_total[BUB_SHIP], g_bub_total[BUB_TREE], g_bub_total[BUB_SEA],
-                        g_bub_total[BUB_HEART], g_bub_total[BUB_PEAK]);
+                        g_bub_total[BUB_HEART], g_bub_total[BUB_PEAK], g_bub_total[BUB_STAR]);
+                    printf("V10 STATS T=%lu BRG=%u MOAT_B=%u CAST=%u TERR=%u SKI=%u KITE=%u ASTRO=%u\r\n",
+                        (unsigned long)tick, g_bridge_count, g_moat_bridges, g_castles_seen,
+                        g_terrace_count, g_ski_count, g_kite_count, g_astro_count);
                 }
             }
             if (is_paused) pause_dirty = 0;

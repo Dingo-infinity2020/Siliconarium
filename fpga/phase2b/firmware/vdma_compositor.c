@@ -971,9 +971,22 @@ static void draw_terrain_cell_to_base(uint16_t *fb, uint32_t *fb32, const uint16
                     row[c] = px;
                 }
             }
-            // Stepped terraced stone quarry bench visual when quarried by tribe NPCs!
+            // Stepped terraced stone quarry bench OR transformed green-gold mountain terraced farmland!
             uint8_t ql = quarry ? quarry[ci] : 0u;
-            if (ql > 0u && max_r == 8) {
+            if ((ql & 0x80u) && max_r == 8) {
+                uint16_t t_crop = pal[41];
+                uint16_t t_gold = pal[148];
+                uint16_t t_lip  = pal[113];
+                for (int r = 0; r < 8; r += 2) {
+                    uint16_t *r0 = fb + (base_row + r) * (int)VDMA_W + bx;
+                    uint16_t *r1 = fb + (base_row + r + 1) * (int)VDMA_W + bx;
+                    uint16_t band = ((r == 2 || r == 6) ? t_gold : t_crop);
+                    for (int c = 0; c < 8; c++) {
+                        r0[c] = (c == 0 || c == 7) ? t_lip : band;
+                        r1[c] = t_lip;
+                    }
+                }
+            } else if (ql > 0u && max_r == 8) {
                 uint16_t q_cut = pal[125];
                 uint16_t q_step = pal[113];
                 for (int r = 2; r < 8; r += 2) {
@@ -1101,7 +1114,7 @@ static void rebuild_base_layer(
             if (sid >= 0) {
                 // Bake proportional contact shadow under grand multi-tile trees/buildings/World Tree
                 if (b != 1u && b != 4u && b != 8u && b != 11u) {
-                    int sw = (r == 5u) ? 12 : ((b == 33u || b == 6u || b == 10u || b == 12u || b == 13u || b == 16u) ? 10 : ((b != 0u) ? 7 : ((r == 1u && amt[ci] >= 10u) ? 7 : 5)));
+                    int sw = (r == 5u || sid == 33) ? 12 : ((b == 6u || b == 12u || b == 13u || b == 16u) ? 10 : ((b != 0u) ? 7 : ((r == 1u && amt[ci] >= 10u) ? 7 : 5)));
                     draw_contact_shadow(fb, tx * 8 + 4 + jx, oy + jy, sw, HUD_Y, 0);
                 }
                 blit_sprite_clip(fb, (unsigned)sid, tx * 8 + 4 + jx, oy + jy, tribe, flip, 0, eclipse, HUD_Y, 0);
@@ -1232,6 +1245,8 @@ static void draw_event_bubble_oam(uint16_t *fb, int sx, int sy, unsigned kind,
         fg = pack565(30, 16, 18); /* Warm rose heart */
     } else if (kind == BUB_PEAK) {
         fg = pack565(16, 30, 20); /* Slate mountain peak */
+    } else if (kind == BUB_STAR) {
+        fg = pack565(31, 56, 8);  /* Golden sparkle star */
     }
 
     for (int py = 0; py < 7; py++) {
@@ -1259,6 +1274,7 @@ static void draw_event_bubble_oam(uint16_t *fb, int sx, int sy, unsigned kind,
         { 0x00, 0x0A, 0x15, 0x00, 0x0A }, /* BUB_SEA: waves */
         { 0x0A, 0x1F, 0x1F, 0x0E, 0x04 }, /* BUB_HEART: heart */
         { 0x04, 0x0E, 0x0E, 0x1F, 0x1F }, /* BUB_PEAK: peak */
+        { 0x04, 0x15, 0x0E, 0x15, 0x04 }, /* BUB_STAR: sparkle */
     };
     for (int iy = 0; iy < 5; iy++) {
         uint8_t bits = ICONS[kind][iy];
@@ -1405,6 +1421,7 @@ void vdma_render_world(
     const uint8_t *part_buf, unsigned part_count,
     const uint8_t *cart_buf, unsigned cart_count,
     const uint8_t *bub_buf, unsigned bub_count,
+    const uint8_t *kite_buf, unsigned kite_count,
     unsigned pop, unsigned year, unsigned tribes, unsigned vitality,
     unsigned stone_total,
     unsigned bridges, unsigned ships, unsigned carts_total,
@@ -1714,6 +1731,52 @@ void vdma_render_world(
         }
     }
 
+    // 3d. Draw V10 swaying colorful diamond kites (tether + 4x4 kite + tail dots inside DirtyRect)
+    if (!is_global && kite_buf && kite_count > 0u) {
+        uint16_t ink = pack565(4, 7, 6);
+        uint16_t str_col = pack565(24, 48, 22);
+        for (unsigned i = 0; i < kite_count && new_cnt < MAX_RECTS; i++) {
+            const uint8_t *kp = kite_buf + i * 6u;
+            int sx = (int)(kp[0] | ((unsigned)kp[1] << 8)) - 16;
+            int sy = (int)(kp[2] | ((unsigned)kp[3] << 8)) - 16;
+            unsigned tribe = kp[4] & 7u;
+            unsigned phase = kp[5];
+            int sway = (int)(((phase + tick) >> 2) & 3u) - 1;
+            int kx = sx + 5 + sway;
+            int ky = sy - 11;
+            if (kx < 2 || kx + 4 >= (int)VDMA_W || ky < 2 || ky + 14 >= HUD_Y || sx < 0 || sy < 0 || sy >= HUD_Y) continue;
+            uint16_t dye = (tribe > 0u && tribe < 7u) ? g_dye565[tribe * 4u + 2u] : pack565(30, 28, 10);
+            uint16_t accent = pack565(31, 56, 12);
+            /* 1px diagonal tether from NPC hand (sx, sy-2) to kite (kx, ky+2) */
+            for (int s = 0; s <= 8; s++) {
+                int tx = sx + ((kx - sx) * s) / 8;
+                int ty = (sy - 2) + ((ky + 2 - (sy - 2)) * s) / 8;
+                if (tx >= 0 && tx < (int)VDMA_W && ty >= 0 && ty < HUD_Y) fb[ty * (int)VDMA_W + tx] = str_col;
+            }
+            /* 4x4 diamond kite with dark outline & bright tribe dye */
+            fb[(ky + 0) * (int)VDMA_W + kx + 1] = ink;
+            fb[(ky + 1) * (int)VDMA_W + kx + 0] = ink;
+            fb[(ky + 1) * (int)VDMA_W + kx + 1] = dye;
+            fb[(ky + 1) * (int)VDMA_W + kx + 2] = accent;
+            fb[(ky + 1) * (int)VDMA_W + kx + 3] = ink;
+            fb[(ky + 2) * (int)VDMA_W + kx + 0] = ink;
+            fb[(ky + 2) * (int)VDMA_W + kx + 1] = accent;
+            fb[(ky + 2) * (int)VDMA_W + kx + 2] = dye;
+            fb[(ky + 2) * (int)VDMA_W + kx + 3] = ink;
+            fb[(ky + 3) * (int)VDMA_W + kx + 1] = ink;
+            /* 2 tiny swaying tail dots */
+            fb[(ky + 4) * (int)VDMA_W + kx + 1 + ((tick >> 2) & 1u)] = dye;
+            fb[(ky + 6) * (int)VDMA_W + kx + 1 - ((tick >> 2) & 1u)] = accent;
+            int x0 = (sx < kx ? sx : kx) - 1; if (x0 < 0) x0 = 0;
+            int x1 = ((sx > kx + 4) ? sx : kx + 4) + 1; if (x1 > (int)VDMA_W) x1 = (int)VDMA_W;
+            int y0 = ky; if (y0 < 0) y0 = 0;
+            int y1 = (sy > ky + 7 ? sy : ky + 7); if (y1 > HUD_Y) y1 = HUD_Y;
+            if (!did_full) dcache_flush_rect(back_addr, x0, y0, x1, y1);
+            DirtyRect dr = { (int16_t)x0, (int16_t)y0, (int16_t)x1, (int16_t)y1 };
+            g_prev_rects[back_bank][new_cnt++] = dr;
+        }
+    }
+
     // 4. Draw particles (2x1 dots)
     for (unsigned i = 0; i < part_count; i++) {
         const uint8_t *p = part_buf + i * 3u;
@@ -1757,6 +1820,25 @@ void vdma_render_world(
             int x0 = rx - len + 1; if (x0 < 0) x0 = 0;
             if (!did_full) dcache_flush_rect(back_addr, x0, ry, rx + 1, ry + len);
             DirtyRect dr = { (int16_t)x0, (int16_t)ry, (int16_t)(rx + 1), (int16_t)(ry + len) };
+            g_prev_rects[back_bank][new_cnt++] = dr;
+        }
+        // V10 sparse soft falling snowflakes on high-altitude mountain tiles or RAIN/STORM zones.
+        uint16_t snow_col = pack565(28, 59, 31);
+        for (unsigned k = 0; k < 14u && new_cnt < MAX_RECTS; k++) {
+            int sx = (int)((k * 173u + tick * 3u + ((tick >> 3) & 3u)) % VDMA_W);
+            int sy = (int)((k * 97u + tick * 2u) % (HUD_Y - 2));
+            int wx = cam_x + (sx >> 3);
+            int wy = cam_y + (sy >> 3);
+            if (wx < 0 || wx >= GRID_W || wy < 0 || wy >= GRID_H) continue;
+            uint8_t tv = terrain[wy * GRID_W + wx];
+            uint8_t lw = zone_weather_at(weather, wx, wy);
+            if (tv < 4u && lw < 2u) continue;
+            fb[sy * (int)VDMA_W + sx] = snow_col;
+            if ((k & 3u) == 0u && sx + 1 < (int)VDMA_W && sy + 1 < HUD_Y) {
+                fb[(sy + 1) * (int)VDMA_W + sx + 1] = snow_col;
+            }
+            if (!did_full) dcache_flush_rect(back_addr, sx, sy, sx + 2, sy + 2);
+            DirtyRect dr = { (int16_t)sx, (int16_t)sy, (int16_t)(sx + 2), (int16_t)(sy + 2) };
             g_prev_rects[back_bank][new_cnt++] = dr;
         }
         // Subtle lightning highlight bar in active lightningZone (never harsh full-screen white).
