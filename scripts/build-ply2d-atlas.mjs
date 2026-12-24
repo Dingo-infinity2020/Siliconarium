@@ -7,6 +7,8 @@ import {
   buildIsoCottage, buildIsoVilla, buildIsoLighthouse, buildIsoTownHall,
   buildIsoCastle, buildIsoShip, buildIsoOak, buildIsoPine, buildIsoRock,
   buildBerryBush, buildTreeStump,
+  buildIsoTotem, buildIsoTemple, buildIsoHospital, buildIsoLibrary,
+  buildIsoDock, buildIsoWorldTree,
 } from './voxel-baker.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -789,14 +791,21 @@ const VOXEL_ISO_SPRITES = {
   21: buildIsoPine(),
   22: buildIsoRock(0),        // rockMountain
   23: buildIsoRock(1),        // oreDeposit
+  24: buildIsoTotem(),        // totem / shrine pedestal
   25: buildIsoCottage(),
   26: buildIsoVilla(false),
   27: buildIsoVilla(true),
   28: buildIsoLighthouse(),
   29: buildIsoTownHall(),
+  30: buildIsoTemple(),       // temple / sanctuary
   33: buildIsoCastle(),
   40: buildIsoShip(0),
   41: buildIsoShip(1),
+  52: buildIsoWorldTree(0),   // world tree stage 2a
+  53: buildIsoWorldTree(1),   // world tree stage 2b
+  55: buildIsoHospital(),     // hospital / infirmary
+  56: buildIsoLibrary(),      // library / scholar hall
+  59: buildIsoDock(),         // dock / shipyard
 };
 
 // Repack all sprites with V4 hierarchy updates + V20 3D voxel oblique isometric assets

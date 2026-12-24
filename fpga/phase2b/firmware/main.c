@@ -127,6 +127,13 @@ static uint32_t g_mass_dug = 0;
 static uint32_t g_mass_recl = 0;
 static uint32_t g_mass_pool = 0;
 static unsigned g_trees_felled = 0;
+/* V22 Biomass & Stump Conservation + Ecological Carrying Capacity */
+#define STUMP_BIO_VAL 3u
+static uint32_t g_bio_init = 0;
+static uint32_t g_bio_pool = 0;
+static uint32_t g_bio_harvest = 0;
+static uint32_t g_bio_stumps_decayed = 0;
+static unsigned g_pop_cap = 84u;
 static unsigned g_pred_count = 0;
 static unsigned g_meat_count = 0;
 static unsigned g_war_count = 0;
@@ -384,6 +391,7 @@ static void clear_trees_around(int cx, int cy, int r) {
             int xx = cx + dx; if (xx < 0 || xx >= GRID_W) continue;
             int idx = yy * GRID_W + xx;
             if (live.resource[idx] == RESOURCE_TREE && live.building[idx] == BUILDING_NONE) {
+                g_bio_pool += live.amount[idx];
                 live.resource[idx] = 0;
                 live.amount[idx] = 0;
                 live.tree_age[idx] = 0;
@@ -391,6 +399,16 @@ static void clear_trees_around(int cx, int cy, int r) {
             }
         }
     }
+}
+
+static uint32_t compute_world_bio(void) {
+    uint32_t sum = 0u;
+    for (int i = 0; i < GRID_CELLS; i++) {
+        uint8_t rt = live.resource[i];
+        if (rt == RESOURCE_TREE) sum += live.amount[i];
+        else if (rt == 4u) sum += STUMP_BIO_VAL;
+    }
+    return sum;
 }
 
 static uint32_t compute_world_mass(void) {
@@ -1025,13 +1043,21 @@ static JSValue update_tile_fires_c(JSContext *ctx, JSValueConst world, int argc,
                     } else live.building_hp[i] = (uint8_t)(live.building_hp[i] - dmg);
                 } else if (live.resource[i] == RESOURCE_TREE) {
                     if (live.amount[i] <= 3) {
+                        uint32_t old_a = live.amount[i];
                         live.resource[i] = 4;
                         live.amount[i] = 0;
                         live.tree_age[i] = 0;
+                        if (old_a < STUMP_BIO_VAL) {
+                            uint32_t need = STUMP_BIO_VAL - old_a;
+                            if (g_bio_pool >= need) g_bio_pool -= need;
+                            else g_bio_init += (need - g_bio_pool), g_bio_pool = 0;
+                        } else if (old_a > STUMP_BIO_VAL) {
+                            g_bio_pool += (old_a - STUMP_BIO_VAL);
+                        }
                         if (live.terrain[i] == TERRAIN_GRASS && lfsr_next_bits_raw(1) == 0)
                             live.terrain[i] = TERRAIN_FERTILE;
                         live.fire[i] = 1;
-                    } else live.amount[i] -= 3;
+                    } else { live.amount[i] -= 3; g_bio_pool += 3u; }
                 }
                 if (lfsr_next_bits_raw(1) == 0) live.fire[i] = (uint8_t)(f > 0 ? f - 1 : 0);
             }
@@ -1061,15 +1087,23 @@ static JSValue update_resource_regrowth_c(JSContext *ctx, JSValueConst world, in
                 spawn_particle_raw(px, py, vx, 1, 10, col);
             }
         } else if (rt == 4) {
-            if (lfsr_next_bits_raw(2) == 0) {
-                if (lfsr_next_bits_raw(2) == 0 && b == BUILDING_NONE) {
-                    live.resource[i] = RESOURCE_TREE;
-                    live.amount[i] = 2;
-                    live.tree_age[i] = 0;
-                    if (lfsr_next_bits_raw(3) == 0) live.species[i] = (uint8_t)lfsr_next_bits_raw(2);
-                } else {
-                    live.resource[i] = 0; live.amount[i] = 0; live.tree_age[i] = 0;
-                }
+            /* V22: Stumps decay deterministically via tree_age timer and return organic matter to g_bio_pool */
+            unsigned da = (unsigned)live.tree_age[i] + 180u;
+            live.tree_age[i] = (uint16_t)(da > 60000u ? 60000u : da);
+            if (live.tree_age[i] >= 540u) {
+                /* Stump naturally decomposes back into soil nutrient pool */
+                live.resource[i] = 0;
+                live.amount[i] = 0;
+                live.tree_age[i] = 0;
+                g_bio_pool += STUMP_BIO_VAL;
+                g_bio_stumps_decayed++;
+            } else if (b == BUILDING_NONE && lfsr_next_bits_raw(4) == 0 && g_bio_pool >= STUMP_BIO_VAL) {
+                /* Rare stump sprout using conserved biomass */
+                live.resource[i] = RESOURCE_TREE;
+                live.amount[i] = 2;
+                live.tree_age[i] = 0;
+                g_bio_pool += (STUMP_BIO_VAL - 2u);
+                if (lfsr_next_bits_raw(3) == 0) live.species[i] = (uint8_t)lfsr_next_bits_raw(2);
             }
         } else if (rt == RESOURCE_BERRY) {
             unsigned boost = (lw == 2 || lw == 3) ? 3u : 2u;
@@ -1083,16 +1117,26 @@ static JSValue update_resource_regrowth_c(JSContext *ctx, JSValueConst world, in
                 spawn_particle_raw(x * 8 + 4, y * 8 - 2, 1, 1, 7, lc);
             }
             if (live.tree_age[i] >= 2200 && lfsr_next_bits_raw(2) == 0) {
+                uint32_t old_a = live.amount[i];
                 live.resource[i] = 4; live.amount[i] = 0; live.tree_age[i] = 0;
+                if (old_a >= STUMP_BIO_VAL) g_bio_pool += (old_a - STUMP_BIO_VAL);
+                else {
+                    uint32_t need = STUMP_BIO_VAL - old_a;
+                    if (g_bio_pool >= need) g_bio_pool -= need;
+                    else g_bio_init += (need - g_bio_pool), g_bio_pool = 0;
+                }
                 absorb_life_c(ctx, world, x, y, 6, 0);
                 if (t == TERRAIN_GRASS && lfsr_next_bits_raw(2) == 0) live.terrain[i] = TERRAIN_FERTILE;
-            } else if (live.amount[i] < 14) live.amount[i]++;
+            } else if (live.amount[i] < 14 && g_bio_pool > 0u) {
+                live.amount[i]++;
+                g_bio_pool--;
+            }
         } else if (rt == 0 && b == BUILDING_NONE && (t == TERRAIN_GRASS || t == TERRAIN_FERTILE)) {
             unsigned dir = lfsr_next_bits_raw(2);
             unsigned ni = (unsigned)((y + DY4[dir]) * GRID_W + (x + DX4[dir]));
             unsigned nrt = live.resource[ni];
             int tc = (lw == 1 || lw == 2) ? 2 : 3;
-            if ((nrt == RESOURCE_TREE || nrt == RESOURCE_WORLD_TREE) && lfsr_next_bits_raw(tc) == 0) {
+            if ((nrt == RESOURCE_TREE || nrt == RESOURCE_WORLD_TREE) && lfsr_next_bits_raw(tc) == 0 && g_bio_pool >= 3u) {
                 /* V14: Suppress tree regrowth within 3 tiles of non-road buildings & 1 tile of roads */
                 int near_b = 0;
                 for (int bdy = -3; bdy <= 3 && !near_b; bdy++) {
@@ -1106,6 +1150,7 @@ static JSValue update_resource_regrowth_c(JSContext *ctx, JSValueConst world, in
                 }
                 if (!near_b) {
                     live.resource[i] = RESOURCE_TREE; live.amount[i] = 3; live.tree_age[i] = 0;
+                    g_bio_pool -= 3u;
                 }
                 if (nrt == RESOURCE_WORLD_TREE) live.species[i] = (uint8_t)(lfsr_next_bits_raw(1) == 0 ? 3 : 0);
                 else live.species[i] = (uint8_t)(lfsr_next_bits_raw(4) == 0 ? lfsr_next_bits_raw(2) : live.species[ni]);
@@ -2067,12 +2112,19 @@ static JSValue update_npcs_c(JSContext *ctx, JSValueConst world, int argc, JSVal
             }
             if (tree_cell != -1) {
                 live.amount[tree_cell]--;
+                g_bio_harvest++;
                 int nw = live.npc_wood[id] + (trait == 2 ? 2 : 1);
                 live.npc_wood[id] = (uint8_t)(nw > 12 ? 12 : nw);
                 int tcx = tree_cell % GRID_W, tcy = tree_cell / GRID_W;
                 spawn_particle_raw(tcx * 8 + 4, tcy * 8 + 4, lfsr_next_bits_raw(1) ? 1 : -1, -1, 5, 7);
                 spawn_particle_raw(tcx * 8 + 3, tcy * 8 + 2, 0, -1, 5, 14);
-                if (live.amount[tree_cell] == 0) live.resource[tree_cell] = 4;
+                if (live.amount[tree_cell] == 0) {
+                    live.resource[tree_cell] = 4;
+                    live.tree_age[tree_cell] = 0;
+                    /* Stump retains STUMP_BIO_VAL root biomass borrowed from soil pool */
+                    if (g_bio_pool >= STUMP_BIO_VAL) g_bio_pool -= STUMP_BIO_VAL;
+                    else { g_bio_init += (STUMP_BIO_VAL - g_bio_pool); g_bio_pool = 0u; }
+                }
             }
         }
         // 3.D Auto-Building
@@ -2280,14 +2332,14 @@ static JSValue update_npcs_c(JSContext *ctx, JSValueConst world, int argc, JSVal
                     conceive = (lfsr_next_range_raw(3) != 0); // ~2/3 steady growth
                     cd_ok = 130;
                     cd_fail = 45;
-                } else if (total_pop < cap) {
+                } else if (total_pop < (int32_t)g_pop_cap && live.tribe_pop[tribe] < (int16_t)(g_pop_cap / 4u + 8u)) {
                     conceive = (lfsr_next_range_raw(3) == 0); // ~1/3 tapering near cap
                     cd_ok = 175;
                     cd_fail = 90;
                 } else {
-                    conceive = (lfsr_next_range_raw(6) == 0); // ~1/6 saturated
-                    cd_ok = 175;
-                    cd_fail = 120;
+                    conceive = 0; // V22: strict ecological population cap!
+                    cd_ok = 180;
+                    cd_fail = 140;
                 }
                 if (!conceive) {
                     live.npc_cooldown[id] = cd_fail;
@@ -4200,6 +4252,11 @@ static void update_eco_and_awakening_v18(uint32_t tick, unsigned pop) {
     if (eco < 0) eco = 0;
     if (eco > 100) eco = 100;
     g_eco_score = (unsigned)eco;
+    /* V22: Gentle ecological carrying capacity cap (converges ~72..96) */
+    int cap_v22 = 64 + (int)(g_eco_score / 4u) + (int)(houses * 2u);
+    if (cap_v22 < 72) cap_v22 = 72;
+    if (cap_v22 > 96) cap_v22 = 96;
+    g_pop_cap = (unsigned)cap_v22;
 
     /* V19 Long-arc state machine: GROWTH -> CRISIS -> AWAKENING -> (RENEWAL | COLLAPSE) */
     if (g_era == ERA_GROWTH) {
@@ -4237,9 +4294,11 @@ static void update_eco_and_awakening_v18(uint32_t tick, unsigned pop) {
                     int ny = (live.npc_y[id] >> 4);
                     if (nx > 1 && nx + 1 < GRID_W && ny > 1 && ny + 1 < GRID_H) {
                         int ci = ny * GRID_W + nx;
-                        if (live.terrain[ci] == 3u && live.building[ci] == 0u && live.resource[ci] == 0u) {
+                        if (live.terrain[ci] == 3u && live.building[ci] == 0u && live.resource[ci] == 0u && g_bio_pool >= 6u) {
                             live.resource[ci] = RESOURCE_TREE;
                             live.amount[ci] = 6u;
+                            live.tree_age[ci] = 0u;
+                            g_bio_pool -= 6u;
                             g_replant_cnt++;
                         }
                     }
@@ -4264,7 +4323,7 @@ static void update_eco_and_awakening_v18(uint32_t tick, unsigned pop) {
 
 int main(void) {
     board_init(); setvbuf(stdout, NULL, _IONBF, 0);
-    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M3_PLY2D_V21\r\n");
+    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M3_PLY2D_V22\r\n");
     JSRuntime *runtime = JS_NewRuntime();
     if (!runtime) { printf("FAULT runtime allocation\r\n"); return 1; }
     JS_SetMemoryLimit(runtime, 96 * 1024 * 1024); JS_SetMaxStackSize(runtime, 512 * 1024);
@@ -4325,6 +4384,11 @@ int main(void) {
     }
     vdma_selftest();
     g_mass_init = compute_world_mass();
+    g_bio_init = compute_world_bio();
+    g_bio_pool = 0u;
+    g_bio_harvest = 0u;
+    g_bio_stumps_decayed = 0u;
+    g_pop_cap = 84u;
     unsigned last_rst_tog = (map_status_read() >> 31) & 1u;
     unsigned view_mode = (map_status_read() >> 2) & 3u;
     unsigned last_view_mode = view_mode;
@@ -4414,15 +4478,21 @@ int main(void) {
                     printf("V10 STATS T=%lu BRG=%u MOAT_B=%u CAST=%u TERR=%u SKI=%u KITE=%u ASTRO=%u\r\n",
                         (unsigned long)tick, g_bridge_count, g_moat_bridges, g_castles_seen,
                         g_terrace_count, g_ski_count, g_kite_count, g_astro_count);
-                    unsigned total_trees = 0, total_houses = 0;
+                    unsigned total_trees = 0, total_houses = 0, total_stumps = 0;
                     for (int gi = 0; gi < GRID_W * GRID_H; gi++) {
                         if (live.resource[gi] == RESOURCE_TREE && live.amount[gi] > 0) total_trees++;
+                        else if (live.resource[gi] == 4u) total_stumps++;
                         if (live.building[gi] == BUILDING_HOUSE) total_houses++;
                     }
                     printf("V11 STATS T=%lu MASS_INIT=%lu DUG=%lu RECL=%lu POOL=%lu TOTAL=%lu FELL=%u PRED=%u MEAT=%u WAR=%u TREES=%u HOUSES=%u\r\n",
                         (unsigned long)tick, (unsigned long)g_mass_init, (unsigned long)g_mass_dug,
                         (unsigned long)g_mass_recl, (unsigned long)g_mass_pool, (unsigned long)(compute_world_mass() + g_mass_pool),
                         g_trees_felled, g_pred_count, g_meat_count, g_war_count, total_trees, total_houses);
+                    uint32_t bio_now = compute_world_bio();
+                    printf("V22 BIO T=%lu POP=%u/%u STUMPS=%u DECAYED=%lu BIO_INIT=%lu BIO_NOW=%lu BIO_POOL=%lu BIO_HARV=%lu BIO_TOT=%lu\r\n",
+                        (unsigned long)tick, pop, g_pop_cap, total_stumps, (unsigned long)g_bio_stumps_decayed,
+                        (unsigned long)g_bio_init, (unsigned long)bio_now, (unsigned long)g_bio_pool,
+                        (unsigned long)g_bio_harvest, (unsigned long)(bio_now + g_bio_pool + g_bio_harvest));
                     printf("V19 ECO T=%lu ECO=%u ERA=%s REPLANT=%u AWAK=%u/%u/%u/%u/%u/%u/%u/%u/%u/%u/%u/%u\r\n",
                         (unsigned long)tick, g_eco_score, g_era_names[g_era], g_replant_cnt,
                         g_awak_cnt[0], g_awak_cnt[1], g_awak_cnt[2], g_awak_cnt[3],

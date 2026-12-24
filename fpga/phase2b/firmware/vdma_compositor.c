@@ -923,14 +923,19 @@ static inline int elev_sample_px(int wpx, int wpy) {
 
 static uint16_t biome_color_continuous(int h, int slope, const uint16_t *pal, int collapse) {
     uint16_t c;
-    if (h < 32) {
-        c = lerp565(pal[1], pal[2], (h * 16) / 32);
-    } else if (h < 56) {
-        c = lerp565(pal[2], pal[3], ((h - 32) * 16) / 24);
-    } else if (h < 61) {
-        c = lerp565(pal[3], pal[4], ((h - 56) * 16) / 5); /* gentle coastal foam line */
+    if (h < 28) {
+        c = lerp565(pal[1], pal[2], (h * 16) / 28); /* deep ocean -> mid blue */
+    } else if (h < 48) {
+        c = lerp565(pal[2], pal[3], ((h - 28) * 16) / 20); /* mid blue -> coastal blue */
+    } else if (h < 57) {
+        uint16_t shallow_aq = pack565(7, 36, 23);
+        c = lerp565(pal[3], shallow_aq, ((h - 48) * 16) / 9); /* shallow turquoise lagoon */
+    } else if (h < 62) {
+        uint16_t shallow_aq = pack565(7, 36, 23);
+        uint16_t foam_soft = lerp565(shallow_aq, pal[4], 12);
+        c = lerp565(shallow_aq, foam_soft, ((h - 57) * 16) / 5); /* organic curved coastal foam arc */
     } else if (h < 78) {
-        c = lerp565(pal[106], pal[5], ((h - 61) * 16) / 17); /* wet ochre shore -> warm sand */
+        c = lerp565(pal[106], pal[5], ((h - 62) * 16) / 16); /* wet ochre shore -> warm sand */
     } else if (h < 120) {
         uint16_t lo = collapse ? pack565(20, 32, 10) : pal[12];
         uint16_t hi = collapse ? pack565(24, 38, 12) : pal[10];
@@ -946,10 +951,10 @@ static uint16_t biome_color_continuous(int h, int slope, const uint16_t *pal, in
     } else {
         c = lerp565(pal[117], pal[119], ((h - 224) * 16) / 31); /* bright snow-dusted peak */
     }
-    /* Smooth continuous pixel-level directional hillshading (NW sun -> SE shade) */
-    if (h >= 61) {
-        if (slope > 5) c = lerp565(c, pack565(31, 62, 27), (slope > 16) ? 5 : 2);
-        else if (slope < -5) c = lerp565(c, pack565(4, 9, 10), (slope < -16) ? 6 : 3);
+    /* V22: Softened directional hillshading (NW sun -> SE shade) to avoid dead near-black blocks */
+    if (h >= 62) {
+        if (slope > 5) c = lerp565(c, pack565(31, 62, 27), (slope > 16) ? 4 : 2);
+        else if (slope < -6) c = lerp565(c, pack565(7, 15, 13), (slope < -18) ? 4 : 2);
     }
     return c;
 }
@@ -1024,8 +1029,15 @@ static void draw_terrain_cell_to_base(uint16_t *fb, uint32_t *fb32, const uint16
             draw_tile_to_fb(fb32, pal, tx, ty, bg_tidx);
         }
         draw_tile_overlay_transparent(fb, pal, tx, ty, 13u);
-    } else if (tv == 0u || tv == 1u || bv == 8u) {
+    } else if (bv == 8u) {
+        /* Keep castle moats crisp and distinct */
         draw_water_tile_fx(fb, terrain, weather, tv, bv, tx, ty, wx, wy, wphase, eclipse);
+    } else if (tv == 0u || tv == 1u) {
+        /* V22: Organic curved coastline via continuous per-pixel elevation interpolation! */
+        int base_row = ty * 8;
+        int max_r = (base_row + 8 > HUD_Y) ? (HUD_Y - base_row) : 8;
+        if (g_elev_valid) render_seamless_terrain_cell(fb, pal, tx, ty, wx, wy, max_r);
+        else draw_water_tile_fx(fb, terrain, weather, tv, bv, tx, ty, wx, wy, wphase, eclipse);
     } else {
         int base_row = ty * 8;
         int max_r = (base_row + 8 > HUD_Y) ? (HUD_Y - base_row) : 8;
@@ -1595,9 +1607,9 @@ void vdma_render_world(
                 }
             }
         } else {
-            // 2. Update BASE_FB for current 1/8 band once, then sync ONLY dirty tiles & dirty bands
-            //    to back_bank. Never triggers a full-screen 437KB rebuild on single-tile changes!
-            uint8_t update_band = water_step ? (uint8_t)(1u << (wstep & 7u)) : 0u;
+            // 2. V22: Zero 1/8 band BASE_FB water sweep (prevents horizontal flicker);
+            //    sync ONLY dirty tiles & rely on 3f. dynamic ocean overlay inside dirty rects!
+            uint8_t update_band = 0u;
             uint8_t sync_mask = g_water_band_dirty[back_bank];
             g_water_band_dirty[back_bank] = 0;
             for (int ty = 0; ty < 43; ty++) {
@@ -1914,10 +1926,10 @@ void vdma_render_world(
         uint16_t tip_sun = pal[14];
         uint16_t tip_mid = pal[11];
         uint16_t blade_root = pal[12];
-        for (int ty = 1; ty < 42 && new_cnt < MAX_RECTS - 4; ty += 3) {
+        for (int ty = 1; ty < 42 && new_cnt < MAX_RECTS - 96; ty += 4) {
             int wy = cam_y + ty;
             if (wy <= 0 || wy >= GRID_H - 1) continue;
-            for (int tx = (ty & 1) ? 2 : 1; tx < 79 && new_cnt < MAX_RECTS - 4; tx += 4) {
+            for (int tx = (ty & 1) ? 2 : 1; tx < 79 && new_cnt < MAX_RECTS - 96; tx += 5) {
                 int wx = cam_x + tx;
                 if (wx <= 0 || wx >= GRID_W - 1) continue;
                 unsigned ci = (unsigned)(wy * GRID_W + wx);
@@ -1940,6 +1952,62 @@ void vdma_render_world(
                 if (!did_full) dcache_flush_rect(back_addr, rx0, ry0, rx1, ry1);
                 DirtyRect dr = { (int16_t)rx0, (int16_t)ry0, (int16_t)rx1, (int16_t)ry1 };
                 g_prev_rects[back_bank][new_cnt++] = dr;
+            }
+        }
+    }
+
+    // 3f. V22 Dynamic Living Ocean & Coastline Foam (bounded DirtyRects, zero BASE_FB sweep!)
+    if (!is_global) {
+        uint16_t crest_hi = pal[4];
+        uint16_t crest_mid = lerp565(pal[3], pal[4], 9);
+        uint16_t shal_glint = pack565(13, 48, 28);
+        int wave_shift = (int)((tick >> 1) & 7u);
+        for (int ty = 1; ty < 42 && new_cnt < MAX_RECTS - 24; ty += 2) {
+            int wy = cam_y + ty;
+            if (wy <= 0 || wy >= GRID_H - 1) continue;
+            for (int tx = ((ty >> 1) & 1) ? 2 : 1; tx < 79 && new_cnt < MAX_RECTS - 24; tx += 3) {
+                int wx = cam_x + tx;
+                if (wx <= 0 || wx >= GRID_W - 1) continue;
+                unsigned ci = (unsigned)(wy * GRID_W + wx);
+                uint8_t tv = terrain[ci];
+                if (tv > 1u || bldg[ci] != 0u) continue;
+                /* Strictly skip BUILDING_CASTLE ±2 moat zone */
+                int near_castle = 0;
+                for (int dy = -2; dy <= 2 && !near_castle; dy++) {
+                    int ny = wy + dy; if (ny < 0 || ny >= GRID_H) continue;
+                    for (int dx = -2; dx <= 2; dx++) {
+                        int nx = wx + dx; if (nx < 0 || nx >= GRID_W) continue;
+                        if (bldg[ny * GRID_W + nx] == 10u) { near_castle = 1; break; }
+                    }
+                }
+                if (near_castle) continue;
+                int adj_land = (terrain[ci - 1] >= 2u) || (terrain[ci + 1] >= 2u) ||
+                               (terrain[ci - GRID_W] >= 2u) || (terrain[ci + GRID_W] >= 2u);
+                unsigned wh = hash2d(wx * 5 + 13, wy * 3 + 7);
+                if (!adj_land && (wh & 3u) != 0u) continue;
+                int px = tx * 8 + ((int)(wh & 3u)) + (adj_land ? 1 : wave_shift - 2);
+                int py = ty * 8 + 2 + (int)((wh >> 3) & 3u);
+                if (px < 1 || px + 5 >= (int)VDMA_W || py < 1 || py + 2 >= HUD_Y) continue;
+                if (adj_land) {
+                    /* Soft breathing shoreline lapping foam arc */
+                    int pulse = ((int)(tick >> 2) + (int)(wh >> 5)) & 3;
+                    int len = (pulse < 2) ? 4 : 3;
+                    uint16_t fc = (pulse == 0) ? crest_hi : crest_mid;
+                    for (int k = 0; k < len; k++) fb[py * (int)VDMA_W + px + k] = fc;
+                    int ry1 = py + 1;
+                    if (!did_full) dcache_flush_rect(back_addr, px, py, px + len, ry1);
+                    DirtyRect dr = { (int16_t)px, (int16_t)py, (int16_t)(px + len), (int16_t)ry1 };
+                    g_prev_rects[back_bank][new_cnt++] = dr;
+                } else {
+                    /* Traveling open-ocean wave crest & sunlight sparkle */
+                    int len = (tv == 0u) ? 4 : 3;
+                    uint16_t wc = (tv == 1u) ? shal_glint : (((wh + tick) & 7u) == 0u ? crest_hi : crest_mid);
+                    for (int k = 0; k < len; k++) fb[py * (int)VDMA_W + px + k] = wc;
+                    int ry1 = py + 1;
+                    if (!did_full) dcache_flush_rect(back_addr, px, py, px + len, ry1);
+                    DirtyRect dr = { (int16_t)px, (int16_t)py, (int16_t)(px + len), (int16_t)ry1 };
+                    g_prev_rects[back_bank][new_cnt++] = dr;
+                }
             }
         }
     }

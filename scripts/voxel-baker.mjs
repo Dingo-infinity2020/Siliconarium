@@ -467,3 +467,102 @@ export function buildTreeStump() {
   g.set(0, 0, 2, MAT.PLASTER); // warm pale cut wood core
   return bakeVoxelSprite(g, { w: 9, h: 8, cx: 4.5, cy: 6.2, sxScale: 1.0, syScale: 0.56, szScale: 0.95 });
 }
+
+// 24: Tribe Totem / Shrine Pedestal (14x18, 0-deg 3/4 oblique)
+export function buildIsoTotem() {
+  const g = new VoxelGrid();
+  g.box(-2, 2, -2, 2, 0, 0, MAT.STONE_BASE);
+  g.box(-1, 1, -1, 1, 1, 1, MAT.STONE);
+  g.box(0, 0, 0, 0, 2, 9, MAT.WOOD_DARK);
+  g.box(-1, 1, 0, 0, 6, 6, MAT.WOOD);
+  g.set(0, 1, 4, MAT.GLOW);
+  g.set(0, 0, 10, MAT.DYE_HI);
+  g.set(1, 0, 9, MAT.DYE_PRI);
+  g.set(-1, 0, 9, MAT.DYE_PRI);
+  return bakeVoxelSprite(g, { w: 14, h: 18, cx: 7, cy: 13.8, sxScale: 1.05, syScale: 0.54, szScale: 0.96 });
+}
+
+// 30: Temple / Sanctuary (18x20, stepped plinth + domed roof + glowing arch)
+export function buildIsoTemple() {
+  const g = new VoxelGrid();
+  g.box(-3, 3, -3, 3, 0, 0, MAT.STONE_BASE);
+  g.box(-2, 2, -2, 2, 1, 1, MAT.STONE);
+  g.box(-2, 2, -2, 2, 2, 6, MAT.PLASTER);
+  g.set(0, 2, 3, MAT.GLOW);
+  g.set(0, 2, 4, MAT.GLOW);
+  g.set(-2, 1, 4, MAT.GLOW);
+  g.set(2, 1, 4, MAT.GLOW);
+  g.sphere(0, 0, 7.6, 2.3, 2.3, 1.8, MAT.PATINA);
+  g.set(0, 0, 10, MAT.GLOW);
+  return bakeVoxelSprite(g, { w: 18, h: 20, cx: 9, cy: 15.0, sxScale: 1.05, syScale: 0.54, szScale: 0.96 });
+}
+
+// 55: Hospital / Infirmary (18x18, warm plaster + terracotta cross ridge)
+export function buildIsoHospital() {
+  const g = new VoxelGrid();
+  g.box(-3, 3, -2, 2, 0, 0, MAT.STONE_BASE);
+  g.box(-3, 3, -2, 2, 1, 5, MAT.PLASTER);
+  g.set(0, 2, 2, MAT.WOOD_DARK);
+  g.set(-2, 2, 3, MAT.GLOW);
+  g.set(2, 2, 3, MAT.GLOW);
+  g.box(-3, 3, -2, 2, 6, 6, MAT.ROOF_DARK);
+  g.box(-2, 2, -1, 1, 7, 7, MAT.ROOF);
+  // Crisp red-cross roof emblem
+  g.set(0, 0, 8, MAT.STRIPE_R);
+  g.set(-1, 0, 8, MAT.STRIPE_R);
+  g.set(1, 0, 8, MAT.STRIPE_R);
+  g.set(0, -1, 8, MAT.STRIPE_R);
+  g.set(0, 1, 8, MAT.STRIPE_R);
+  return bakeVoxelSprite(g, { w: 18, h: 18, cx: 9, cy: 13.5, sxScale: 1.0, syScale: 0.54, szScale: 0.96 });
+}
+
+// 56: Library / Scholar Hall (18x19, blue-slate roof + tall warm windows)
+export function buildIsoLibrary() {
+  const g = new VoxelGrid();
+  g.box(-3, 3, -2, 2, 0, 0, MAT.STONE_BASE);
+  g.box(-3, 3, -2, 2, 1, 6, MAT.PLASTER);
+  g.box(-3, 3, -2, 2, 3, 3, MAT.WOOD);
+  for (const x of [-2, 0, 2]) {
+    g.set(x, 2, 2, MAT.GLOW);
+    g.set(x, 2, 4, MAT.GLOW);
+  }
+  g.box(-3, 3, -2, 2, 7, 7, MAT.PATINA);
+  g.box(-2, 2, -1, 1, 8, 8, MAT.PATINA);
+  g.box(-1, 1, 0, 0, 9, 9, MAT.STONE);
+  g.set(0, 0, 10, MAT.DYE_HI);
+  return bakeVoxelSprite(g, { w: 18, h: 19, cx: 9, cy: 14.0, sxScale: 1.0, syScale: 0.54, szScale: 0.96 });
+}
+
+// 59: Timber Dock / Shipyard Pier (18x16, pilings + plank deck + crates)
+export function buildIsoDock() {
+  const g = new VoxelGrid();
+  for (const px of [-3, 0, 3]) {
+    for (const py of [-2, 2]) g.box(px, px, py, py, 0, 1, MAT.WOOD_DARK);
+  }
+  g.box(-3, 3, -2, 2, 2, 2, MAT.WOOD);
+  g.box(-2, -1, -1, 0, 3, 3, MAT.PLASTER); // cargo crate
+  g.set(2, 1, 3, MAT.DYE_PRI);             // mooring pennant
+  g.set(2, 1, 4, MAT.DYE_HI);
+  g.set(0, -2, 3, MAT.GLOW);               // pier lantern
+  return bakeVoxelSprite(g, { w: 18, h: 16, cx: 9, cy: 11.5, sxScale: 1.05, syScale: 0.55, szScale: 0.95 });
+}
+
+// 52/53: Monumental World Tree (28x28, emerald-gold layered canopy + buttress roots)
+export function buildIsoWorldTree(frame = 0) {
+  const g = new VoxelGrid();
+  // Gnarled buttress roots
+  g.box(-3, 3, -2, 2, 0, 1, MAT.WOOD_DARK);
+  g.box(-2, 2, -2, 2, 1, 4, MAT.WOOD_DARK);
+  g.box(-1, 1, -1, 1, 2, 9, MAT.WOOD);
+  // Multi-tiered lush glowing canopy
+  g.sphere(0, 0, 10.5, 5.8, 5.2, 3.2, MAT.LEAF_DARK);
+  g.sphere(-2.2, -0.8, 12.2, 3.8, 3.5, 2.6, MAT.LEAF_MID);
+  g.sphere(2.2, 0.8, 11.8, 3.6, 3.4, 2.5, MAT.LEAF_MID);
+  g.sphere(0, -1.0, 14.5, 4.2, 3.6, 2.8, MAT.LEAF_SUN);
+  // Subtle golden aura blossoms (shimmer slightly between frame 0 & 1)
+  g.set(frame ? -3 : -2, 2, 12, MAT.GLOW);
+  g.set(frame ? 2 : 3, 1, 11, MAT.GLOW);
+  g.set(0, -2, 16, MAT.GLOW);
+  g.set(frame ? 1 : -1, 0, 15, MAT.GLOW);
+  return bakeVoxelSprite(g, { w: 28, h: 28, cx: 14, cy: 23.0, sxScale: 1.0, syScale: 0.52, szScale: 0.95 });
+}
