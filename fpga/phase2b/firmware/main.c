@@ -4231,11 +4231,14 @@ static void update_v9_ai_and_bubbles(uint32_t tick, int cam_x, int cam_y, unsign
 extern void vdma_set_eco_state(unsigned eco, unsigned era);
 extern void vdma_set_ruin_ptr(const uint8_t *ruin_stage);
 
-/* V25 Building Decay / Ruins / Rubble / Natural Disappearance */
+/* V25/V26 Building Decay / Ruins / Rubble / Strict Zero-Error Locked Wood & Stone */
 static uint16_t g_bldg_last_visit[GRID_W * GRID_H];
 static uint8_t  g_bldg_ruin_stage[GRID_W * GRID_H];
+static uint8_t  g_bldg_bio_locked[GRID_W * GRID_H];
+static uint8_t  g_bldg_mass_locked[GRID_W * GRID_H];
 static unsigned g_bldg_ruins_cnt = 0u;
 static unsigned g_bldg_decayed_cnt = 0u;
+static uint32_t g_bldg_mass_total = 0u;
 
 /* V18 Ecological Health, 12 Awakening Roles & Dual Ending System */
 #define AWAK_COUNT 12
@@ -4266,8 +4269,11 @@ static void update_eco_and_awakening_v18(uint32_t tick, unsigned pop) {
         g_replant_cnt = 0u;
         g_bldg_ruins_cnt = 0u;
         g_bldg_decayed_cnt = 0u;
+        g_bldg_mass_total = 0u;
         memset(g_bldg_last_visit, 0, sizeof(g_bldg_last_visit));
         memset(g_bldg_ruin_stage, 0, sizeof(g_bldg_ruin_stage));
+        memset(g_bldg_bio_locked, 0, sizeof(g_bldg_bio_locked));
+        memset(g_bldg_mass_locked, 0, sizeof(g_bldg_mass_locked));
         memset(g_awak_role, 0, sizeof(g_awak_role));
         memset(g_awak_cnt, 0, sizeof(g_awak_cnt));
         vdma_set_eco_state(g_eco_score, g_era);
@@ -4329,8 +4335,17 @@ static void update_eco_and_awakening_v18(uint32_t tick, unsigned pop) {
                     g_bldg_ruin_stage[gi] = 0u;
                     g_bldg_last_visit[gi] = 0u;
                     g_bldg_decayed_cnt++;
-                    g_bio_pool += 4u;
-                    g_mass_pool += 2u;
+                    /* V26 Strict zero-error conservation: refund ONLY actually locked wood/stone */
+                    if (g_bldg_bio_locked[gi] > 0u) {
+                        g_bio_pool += g_bldg_bio_locked[gi];
+                        g_bldg_bio_locked[gi] = 0u;
+                    }
+                    if (g_bldg_mass_locked[gi] > 0u) {
+                        uint8_t ml = g_bldg_mass_locked[gi];
+                        g_mass_pool += ml;
+                        g_bldg_mass_total = (g_bldg_mass_total >= ml) ? (g_bldg_mass_total - ml) : 0u;
+                        g_bldg_mass_locked[gi] = 0u;
+                    }
                 } else if (idle >= t_rubble) {
                     g_bldg_ruin_stage[gi] = 2u;
                     ruins_now++;
@@ -4419,7 +4434,7 @@ static void update_eco_and_awakening_v18(uint32_t tick, unsigned pop) {
 
 int main(void) {
     board_init(); setvbuf(stdout, NULL, _IONBF, 0);
-    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M3_PLY2D_V25\r\n");
+    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M3_PLY2D_V26\r\n");
     JSRuntime *runtime = JS_NewRuntime();
     if (!runtime) { printf("FAULT runtime allocation\r\n"); return 1; }
     JS_SetMemoryLimit(runtime, 96 * 1024 * 1024); JS_SetMaxStackSize(runtime, 512 * 1024);
@@ -4495,6 +4510,7 @@ int main(void) {
     int repro_locked = 0;
     int pause_dirty = 1;
     static uint32_t p_vis = 0, p_eng = 0, p_v9 = 0, p_vdma = 0, p_step = 0;
+    static unsigned s_cart_vis = 0, s_bub_vis = 0, s_kite_vis = 0;
     for (;;) {
         uint32_t tick = field_atom(ctx, world, atoms.tick);
         unsigned pop = field_atom(ctx, world, atoms.totalPop);
@@ -4510,20 +4526,27 @@ int main(void) {
             project_and_publish(ctx, world, tick, pop, year, stage, vitality, 1, &full_hash, &map_hash);
         }
         if (do_render) {
+            /* V26 Fast Path: interleave VIS (even ticks), V9 (even ticks), ENG (every 4 ticks) */
             uint32_t mt0 = (((volatile uint32_t *)0x40610000u)[1] >> 16) & 0x7fffu;
-            send_visual_frame(ctx, world, tick, 0);
+            if (tick <= 1u || (tick & 1u) == 0u || pause_dirty) {
+                send_visual_frame(ctx, world, tick, 0);
+            }
             uint32_t mt1 = (((volatile uint32_t *)0x40610000u)[1] >> 16) & 0x7fffu;
             p_vis += (mt1 - mt0) & 0x7fffu;
             if (g_m2_active) {
-                unsigned l_flash = field_atom(ctx, world, atoms.lightningFlash);
-                unsigned l_zone = (unsigned)i32_atom(ctx, world, atoms.lightningZone);
-                unsigned cart_vis = 0;
-                unsigned bub_vis = 0;
-                unsigned kite_vis = 0;
+                unsigned l_flash = 0, l_zone = 0;
+                if (tick == 0u || (tick & 7u) == 0u) {
+                    l_flash = field_atom(ctx, world, atoms.lightningFlash);
+                    l_zone = (unsigned)i32_atom(ctx, world, atoms.lightningZone);
+                }
                 uint32_t mt2 = (((volatile uint32_t *)0x40610000u)[1] >> 16) & 0x7fffu;
-                update_engineering_v7(tick, g_last_cam_x, g_last_cam_y, &cart_vis);
+                if (tick == 0u || (tick & 3u) == 0u) {
+                    update_engineering_v7(tick, g_last_cam_x, g_last_cam_y, &s_cart_vis);
+                }
                 uint32_t mt3 = (((volatile uint32_t *)0x40610000u)[1] >> 16) & 0x7fffu;
-                update_v9_ai_and_bubbles(tick, g_last_cam_x, g_last_cam_y, stage, &bub_vis, &kite_vis);
+                if (tick == 0u || (tick & 1u) == 0u) {
+                    update_v9_ai_and_bubbles(tick, g_last_cam_x, g_last_cam_y, stage, &s_bub_vis, &s_kite_vis);
+                }
                 update_eco_and_awakening_v18(tick, pop);
                 uint32_t mt4 = (((volatile uint32_t *)0x40610000u)[1] >> 16) & 0x7fffu;
                 unsigned ships_now = total_ships_alive();
@@ -4536,9 +4559,9 @@ int main(void) {
                     l_flash, l_zone,
                     vis_packet + 10, g_last_ent_cnt,
                     vis_packet + 10 + g_last_ent_cnt * 6u, g_last_part_cnt,
-                    g_cart_pkt, cart_vis,
-                    g_bub_pkt, bub_vis,
-                    g_kite_pkt, kite_vis,
+                    g_cart_pkt, s_cart_vis,
+                    g_bub_pkt, s_bub_vis,
+                    g_kite_pkt, s_kite_vis,
                     pop, year, tribes, vitality, total_stone_stock(),
                     g_bridge_count, ships_now, carts_now,
                     g_auto_cam, speed_idx, repro_locked, view_mode);
@@ -4580,9 +4603,10 @@ int main(void) {
                         else if (live.resource[gi] == 4u) total_stumps++;
                         if (live.building[gi] == BUILDING_HOUSE) total_houses++;
                     }
-                    printf("V11 STATS T=%lu MASS_INIT=%lu DUG=%lu RECL=%lu POOL=%lu TOTAL=%lu FELL=%u PRED=%u MEAT=%u WAR=%u TREES=%u HOUSES=%u\r\n",
+                    printf("V11 STATS T=%lu MASS_INIT=%lu DUG=%lu RECL=%lu POOL=%lu BLDG_MASS=%lu TOTAL=%lu FELL=%u PRED=%u MEAT=%u WAR=%u TREES=%u HOUSES=%u\r\n",
                         (unsigned long)tick, (unsigned long)g_mass_init, (unsigned long)g_mass_dug,
-                        (unsigned long)g_mass_recl, (unsigned long)g_mass_pool, (unsigned long)(compute_world_mass() + g_mass_pool),
+                        (unsigned long)g_mass_recl, (unsigned long)g_mass_pool, (unsigned long)g_bldg_mass_total,
+                        (unsigned long)(compute_world_mass() + g_mass_pool + g_bldg_mass_total),
                         g_trees_felled, g_pred_count, g_meat_count, g_war_count, total_trees, total_houses);
                     uint32_t bio_now = compute_world_bio();
                     printf("V22 BIO T=%lu POP=%u/%u STUMPS=%u DECAYED=%lu BIO_INIT=%lu BIO_NOW=%lu BIO_POOL=%lu BIO_HARV=%lu BIO_TOT=%lu RUINS=%u BLDG_DECAY=%u\r\n",
