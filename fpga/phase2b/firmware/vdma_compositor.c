@@ -14,7 +14,7 @@
 #define HUD_Y       342
 #define GRID_W      160
 #define GRID_H      90
-#define MAX_RECTS   384
+#define MAX_RECTS   768
 
 extern const uint8_t atlas_bin[], atlas_bin_end[];
 
@@ -128,11 +128,13 @@ static inline uint16_t eclipse_remap_565(uint8_t idx, uint16_t c) {
 }
 
 static inline void dcache_flush_range(uint32_t addr, uint32_t bytes) {
+    if (bytes == 0u) return;
     uint32_t start = addr & ~31u;
     uint32_t end = (addr + bytes + 31u) & ~31u;
     for (uint32_t p = start; p < end; p += 16u) {
         __asm__ volatile("wdc.flush %0, r0" :: "r"(p) : "memory");
     }
+    __asm__ volatile("mbar 0" ::: "memory");
 }
 
 static void dcache_flush_rect(uint32_t fb_base, int x0, int y0, int x1, int y1) {
@@ -1527,13 +1529,13 @@ void vdma_render_world(
     unsigned wphase = tick >> 3;   // Calm, slow ocean glide: 1 px every 8 ticks
     unsigned wstep  = tick >> 1;   // Smooth 8-row-band sweep synced to BOTH banks (half the work)
     unsigned whash = weather_sig(weather);
-    unsigned tod = eclipse ? 2u : ((tick / 160u) & 3u);
+    unsigned tod = eclipse ? 2u : 0u; /* V17: lock crisp sunlit DAY palette (no jarring 8s full-screen flash) */
     g_cur_tod = tod;
     const uint16_t *pal = eclipse ? g_pal_eclipse : g_pal_tod[tod];
 
     if (g_vdma_frames == 0u) g_vdma_vsync_start = (st >> 16) & 0xffffu;
 
-    int wx_changed = (whash != g_base_weather_hash) && ((tick - g_last_full_tick) >= 48u);
+    int wx_changed = (whash != g_base_weather_hash) && ((tick - g_last_full_tick) >= 96u);
     int need_rebuild = !g_base_valid || (view_mode != g_base_view) || (eclipse != g_base_eclipse) ||
                        (tod != g_base_tod) || wx_changed ||
                        (!is_global && ((cam_x != g_base_cam_x) || (cam_y != g_base_cam_y) || (tree_stage != g_base_tree_stage)));
@@ -1691,14 +1693,20 @@ void vdma_render_world(
                                 g_bank_dirty_full[0] = 1;
                                 g_bank_dirty_full[1] = 1;
                             } else if (bv != 0u && bv != 1u && bv != 4u && bv != 8u && bv != 11u) {
-                                /* V16 FIX: Dirty exact 3x3 building footprint on BOTH banks instead of full-frame 437KB stall */
+                                /* V17 FIX: Sync exact 3x3 building footprint to back_bank IMMEDIATELY (no top-down lag)
+                                 * and mark active_bank dirty so both banks stay 100% symmetric. */
+                                int bx0 = (tx > 0 ? tx - 1 : 0) * 8;
+                                int by0 = (ty > 1 ? ty - 2 : 0) * 8;
+                                int bx1 = (tx + 2 < 80 ? tx + 2 : 80) * 8;
+                                int by1 = (ty + 1 < 43 ? ty + 1 : 43) * 8;
+                                copy_rect_from_base(fb, base_fb, bx0, by0, bx1, by1);
+                                dcache_flush_rect(back_addr, bx0, by0, bx1, by1);
                                 for (int dty = -2; dty <= 0; dty++) {
                                     int ny = ty + dty; if (ny < 0 || ny >= 43) continue;
                                     for (int dtx = -1; dtx <= 1; dtx++) {
                                         int nx = tx + dtx; if (nx < 0 || nx >= 80) continue;
                                         unsigned nti = (unsigned)(ny * 80 + nx);
-                                        tile_dirty_set(0, nti);
-                                        tile_dirty_set(1, nti);
+                                        tile_dirty_set(active_bank, nti);
                                     }
                                 }
                             } else {
@@ -2011,6 +2019,9 @@ void vdma_render_world(
     draw_hud_bar(fb, back_bank, did_full, tick, pop, year, tribes, tree_stage, vitality, stone_total, bridges, ships, carts_total, auto_cam, speed_idx, repro_locked, view_mode, cam_wx);
     g_prof_hud += prof_delta(tp_hud0, prof_ticks_now());
 
+    /* V17 FIX: Drain DCache & AXI write buffer before signaling VBlank bank flip */
+    __asm__ volatile("mbar 0" ::: "memory");
+    (void)(*(volatile uint32_t *)back_addr);
     vdma[0] = 0x3u; // enable + tear-free vblank page flip
     g_vdma_frames++;
     g_vdma_vsync_last = (vdma[1] >> 16) & 0xffffu;

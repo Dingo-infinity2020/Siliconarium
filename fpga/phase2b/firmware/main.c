@@ -3349,6 +3349,15 @@ static void send_visual_frame(JSContext *ctx, JSValueConst world, uint32_t tick,
     }
     int32_t cam_x = clamp_i32(focus_x - 40, 0, GRID_W - 80);
     int32_t cam_y = clamp_i32(focus_y - 22, 0, GRID_H - 45);
+    /* V17 FIX: 4-tile deadzone hysteresis in AUTO cam mode to eliminate jittery 8px centroid hopping */
+    if (g_auto_cam && tick > 0u) {
+        int32_t dx = cam_x - g_last_cam_x;
+        int32_t dy = cam_y - g_last_cam_y;
+        if (dx > -4 && dx < 4 && dy > -4 && dy < 4) {
+            cam_x = g_last_cam_x;
+            cam_y = g_last_cam_y;
+        }
+    }
     int32_t cam_px_x = cam_x * 8;
     int32_t cam_px_y = cam_y * 8;
 
@@ -4148,7 +4157,7 @@ static void update_v9_ai_and_bubbles(uint32_t tick, int cam_x, int cam_y, unsign
 
 int main(void) {
     board_init(); setvbuf(stdout, NULL, _IONBF, 0);
-    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M3_PLY2D_V16\r\n");
+    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M3_PLY2D_V17\r\n");
     JSRuntime *runtime = JS_NewRuntime();
     if (!runtime) { printf("FAULT runtime allocation\r\n"); return 1; }
     JS_SetMemoryLimit(runtime, 96 * 1024 * 1024); JS_SetMaxStackSize(runtime, 512 * 1024);
@@ -4275,10 +4284,11 @@ int main(void) {
                     vdma_get_stats(&vf, &vfull, &vdv, &vund);
                     vdma_get_profile(&pr, &pw, &pe, &px, &ph, &pwt, &pt);
                     uint32_t fps_x10 = vdv ? (vf * 600u) / vdv : 0u;
-                    printf("M2 HUD STATS T=%lu VFRAMES=%lu FULL=%lu DVSYNC=%lu VDMA_FPS=%lu.%lu UND=%lu TO=%lu TUPD=%lu STN=%u BRG=%u SHP=%u DOCK=%u CRT=%u TP=%d/%d/%d/%d/%d/%d\r\n",
+                    printf("M2 HUD STATS T=%lu VFRAMES=%lu FULL=%lu DVSYNC=%lu VDMA_FPS=%lu.%lu UND=%lu TO=%lu VDMA_SR=%08lX TUPD=%lu STN=%u BRG=%u SHP=%u DOCK=%u CRT=%u TP=%d/%d/%d/%d/%d/%d\r\n",
                         (unsigned long)tick, (unsigned long)vf, (unsigned long)vfull,
                         (unsigned long)vdv, (unsigned long)(fps_x10 / 10u), (unsigned long)(fps_x10 % 10u),
-                        (unsigned long)vund, (unsigned long)vdma_get_timeouts(), (unsigned long)pt,
+                        (unsigned long)vund, (unsigned long)vdma_get_timeouts(),
+                        (unsigned long)(*(volatile uint32_t *)0x40620004u), (unsigned long)pt,
                         total_stone_stock(), g_bridge_count, ships_now, g_shipyard_count, carts_now,
                         (int)live.tribe_pop[1], (int)live.tribe_pop[2], (int)live.tribe_pop[3],
                         (int)live.tribe_pop[4], (int)live.tribe_pop[5], (int)live.tribe_pop[6]);
