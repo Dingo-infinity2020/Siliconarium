@@ -223,6 +223,8 @@ static int g_auto_cam = 0;
 #define CELESTIAL_ECLIPSE 1
 #define SCREEN_W 640
 #define SCREEN_H 360
+#define VIS_ROWS_25D 63
+#define VIS_H_25D 492
 
 extern const uint8_t model_js[], model_js_end[], initial_state[], initial_state_end[];
 extern void board_init(void);
@@ -3401,7 +3403,7 @@ static void send_visual_frame(JSContext *ctx, JSValueConst world, uint32_t tick,
         }
     }
     int32_t cam_x = clamp_i32(focus_x - 40, 0, GRID_W - 80);
-    int32_t cam_y = clamp_i32(focus_y - 22, 0, GRID_H - 45);
+    int32_t cam_y = clamp_i32(focus_y - 31, 0, GRID_H - VIS_ROWS_25D);
     /* V17 FIX: 4-tile deadzone hysteresis in AUTO cam mode to eliminate jittery 8px centroid hopping */
     if (g_auto_cam && tick > 0u) {
         int32_t dx = cam_x - g_last_cam_x;
@@ -3438,7 +3440,7 @@ static void send_visual_frame(JSContext *ctx, JSValueConst world, uint32_t tick,
         if (!live.boat_alive[bid]) continue;
         int32_t sx = (live.boat_x[bid] >> 1) - cam_px_x;
         int32_t sy = (live.boat_y[bid] >> 1) - cam_px_y + 2;
-        if (sx < -12 || sx >= SCREEN_W + 12 || sy < -12 || sy >= SCREEN_H + 12) continue;
+        if (sx < -12 || sx >= SCREEN_W + 12 || sy < -12 || sy >= VIS_H_25D) continue;
         unsigned sp = ((f_frame + (bid & 1u)) & 1u) ? 41u : 40u;
         pack_vis_ent(ent_out + ent_cnt * 6, sx, sy, sp, live.boat_tribe[bid], live.boat_facing[bid] == 1, 0, 2, 0);
         ent_cnt++;
@@ -3449,7 +3451,7 @@ static void send_visual_frame(JSContext *ctx, JSValueConst world, uint32_t tick,
         if (!live.npc_alive[id]) continue;
         int32_t sx = (live.npc_x[id] >> 1) - cam_px_x;
         int32_t sy = (live.npc_y[id] >> 1) - cam_px_y + 2;
-        if (sx < -10 || sx >= SCREEN_W + 10 || sy < -10 || sy >= SCREEN_H + 10) continue;
+        if (sx < -10 || sx >= SCREEN_W + 10 || sy < -10 || sy >= VIS_H_25D) continue;
         unsigned wf = (live.npc_anim[id] >> 3) & 1u;
         unsigned sp;
         if (live.npc_age[id] < NPC_CHILD_AGE_TICKS) sp = wf ? 32u : 31u;
@@ -3472,7 +3474,7 @@ static void send_visual_frame(JSContext *ctx, JSValueConst world, uint32_t tick,
         if (asp == ANIMAL_FISH) continue;
         int32_t sx = (live.anim_x[aid] >> 1) - cam_px_x;
         int32_t sy = (live.anim_y[aid] >> 1) - cam_px_y + 2;
-        if (sx < -10 || sx >= SCREEN_W + 10 || sy < -10 || sy >= SCREEN_H + 10) continue;
+        if (sx < -10 || sx >= SCREEN_W + 10 || sy < -10 || sy >= VIS_H_25D) continue;
         unsigned af = (live.anim_phase[aid] >> 3) & 1u;
         unsigned sp = (asp == ANIMAL_DEER) ? (af ? 11u : 10u) :
                       (asp == ANIMAL_WOLF) ? (af ? 13u : 12u) : (af ? 9u : 8u);
@@ -3486,7 +3488,7 @@ static void send_visual_frame(JSContext *ctx, JSValueConst world, uint32_t tick,
         if (!live.anim_alive[aid] || live.anim_species[aid] != ANIMAL_FISH) continue;
         int32_t sx = (live.anim_x[aid] >> 1) - cam_px_x;
         int32_t sy = (live.anim_y[aid] >> 1) - cam_px_y;
-        if (sx < -6 || sx >= SCREEN_W + 6 || sy < -6 || sy >= SCREEN_H + 6) continue;
+        if (sx < -6 || sx >= SCREEN_W + 6 || sy < -6 || sy >= VIS_H_25D) continue;
         unsigned sp = f_frame ? 15u : 14u;
         pack_vis_ent(ent_out + ent_cnt * 6, sx, sy, sp, 0, live.anim_facing[aid] == 1, 0, 3, 0);
         ent_cnt++;
@@ -3499,7 +3501,7 @@ static void send_visual_frame(JSContext *ctx, JSValueConst world, uint32_t tick,
         if (!live.part_life[i]) continue;
         int32_t px = live.part_x[i] - cam_px_x;
         int32_t py = live.part_y[i] - cam_px_y;
-        if (px < 0 || px >= SCREEN_W || py < 0 || py >= SCREEN_H) continue;
+        if (px < 0 || px >= SCREEN_W || py < 0 || py >= VIS_H_25D) continue;
         uint32_t pw = ((uint32_t)px & 0x3ffu) | (((uint32_t)py & 0x1ffu) << 10) |
             (((uint32_t)live.part_color[i] & 0x1fu) << 19);
         uint8_t *po = part_out + part_cnt * 3;
@@ -3900,7 +3902,7 @@ static void update_engineering_v7(uint32_t tick, int cam_x, int cam_y, unsigned 
         }
         int sx = g_carts[i].x - cam_px_x + 16;
         int sy = g_carts[i].y - cam_px_y + 16;
-        if (sx >= 16 && sx < SCREEN_W + 16 && sy >= 16 && sy < SCREEN_H + 16) {
+        if (sx >= 16 && sx < SCREEN_W + 16 && sy >= 16 && sy < VIS_H_25D + 16) {
             uint8_t *cp = g_cart_pkt + vis_c * 6u;
             cp[0] = (uint8_t)(sx & 0xff); cp[1] = (uint8_t)((sx >> 8) & 0xff);
             cp[2] = (uint8_t)(sy & 0xff); cp[3] = (uint8_t)((sy >> 8) & 0xff);
@@ -4159,7 +4161,7 @@ static void update_v9_ai_and_bubbles(uint32_t tick, int cam_x, int cam_y, unsign
             }
             int sx = (int)b->x - cam_px_x + 16;
             int sy = (int)b->y - cam_px_y + 16;
-            if (sx >= 16 && sx < SCREEN_W + 16 && sy >= 16 && sy < SCREEN_H + 16) {
+            if (sx >= 16 && sx < SCREEN_W + 16 && sy >= 16 && sy < VIS_H_25D + 16) {
                 uint8_t *bp = g_bub_pkt + bvis * 6u;
                 bp[0] = (uint8_t)(sx & 0xff);
                 bp[1] = (uint8_t)((sx >> 8) & 0xff);
@@ -4192,7 +4194,7 @@ static void update_v9_ai_and_bubbles(uint32_t tick, int cam_x, int cam_y, unsign
             if (g_npc_mem[id].curiosity < 165u && live.npc_age[id] >= NPC_CHILD_AGE_TICKS) continue;
             int sx = (int)(live.npc_x[id] >> 1) - cam_px_x + 16;
             int sy = (int)(live.npc_y[id] >> 1) - cam_px_y + 16;
-            if (sx >= 24 && sx < SCREEN_W + 8 && sy >= 32 && sy < SCREEN_H + 8) {
+            if (sx >= 24 && sx < SCREEN_W + 8 && sy >= 32 && sy < VIS_H_25D + 8) {
                 uint8_t *kp = g_kite_pkt + kvis * 6u;
                 kp[0] = (uint8_t)(sx & 0xff);
                 kp[1] = (uint8_t)((sx >> 8) & 0xff);
@@ -4339,7 +4341,7 @@ static void update_eco_and_awakening_v18(uint32_t tick, unsigned pop) {
 
 int main(void) {
     board_init(); setvbuf(stdout, NULL, _IONBF, 0);
-    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M3_PLY2D_V23\r\n");
+    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M3_PLY2D_V24\r\n");
     JSRuntime *runtime = JS_NewRuntime();
     if (!runtime) { printf("FAULT runtime allocation\r\n"); return 1; }
     JS_SetMemoryLimit(runtime, 96 * 1024 * 1024); JS_SetMaxStackSize(runtime, 512 * 1024);

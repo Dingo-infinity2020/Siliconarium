@@ -14,7 +14,24 @@
 #define HUD_Y       342
 #define GRID_W      160
 #define GRID_H      90
+#define SQUASH_NUM  174          /* 174 / 256 = 0.6797 ≈ 0.68 (matches ply2d 0° oblique) */
+#define VIS_ROWS    63           /* ceil(342 / (8 * 0.6797)) = 63 visible 2.5D rows */
+#define TILE_WORDS  158          /* ceil(80 * 63 / 32) = 158 words per bank */
 #define MAX_RECTS   768
+#define MAX_SPAN_RUNS 4096
+#define MAX_SPAN_PX   16384
+
+static inline int proj_y(int rel_wpy) { return (rel_wpy * SQUASH_NUM) >> 8; }
+static inline int row_sy(int ty) { return (ty * 8 * SQUASH_NUM) >> 8; }
+static inline int elev_to_lift(int h) {
+    if (h <= 56) return 0;
+    int dz = (h - 56) >> 4;
+    return dz > 12 ? 12 : dz;
+}
+static inline void world_to_screen(int cam_x, int cam_y, int wpx, int wpy, int wz, int *sx, int *sy) {
+    *sx = wpx - cam_x * 8;
+    *sy = proj_y(wpy - cam_y * 8) - wz;
+}
 
 extern const uint8_t atlas_bin[], atlas_bin_end[];
 
@@ -45,6 +62,21 @@ typedef struct {
     int16_t x0, y0, x1, y1;
 } DirtyRect;
 
+typedef struct {
+    uint8_t  dy;
+    uint8_t  dx;
+    uint8_t  len;
+    uint8_t  flags; /* bit0: contains tribe dye 0xf0..0xf3 */
+    uint16_t px_off;
+} SpanRun;
+
+typedef struct {
+    uint16_t run_start;
+    uint16_t run_count;
+    uint8_t  w, h;
+    int8_t   anchor_x, anchor_y;
+} SpanSprite;
+
 static const uint16_t *g_pal565 = 0;
 static const uint16_t *g_dye565 = 0;
 static const uint8_t  *g_tiles  = 0;
@@ -54,7 +86,13 @@ static uint32_t g_atlas_bytes   = 0;
 static int g_atlas_ok           = 0;
 static uint16_t g_pal_eclipse[256];
 static uint16_t g_pal_tod[4][256];         // 0=DAY, 1=DUSK, 2=NIGHT, 3=DAWN
+static uint16_t g_cel_lut[4][256];         // Phase 2: exact 2 KB 4-band RGB565 Cel-Shading LUT
 static uint16_t g_wx_water_lut[4][5][7];   // [tod/eclipse][weather 0..4][deep..foam]
+static SpanSprite g_span_sprites[66];
+static SpanRun    g_span_runs[MAX_SPAN_RUNS];
+static uint8_t    g_span_px[MAX_SPAN_PX];
+static uint16_t   g_span_run_used = 0;
+static uint16_t   g_span_px_used  = 0;
 static unsigned g_cur_tod = 0u;
 static unsigned g_base_tod = 99u;
 
@@ -68,12 +106,12 @@ static unsigned g_base_wstep = 99999u;
 static unsigned g_base_view = 99u;
 static int g_bank_dirty_full[2] = { 1, 1 };
 static uint8_t g_water_band_dirty[2] = { 0, 0 }; // 8 row-bands bitmask (synced to both banks)
-static uint32_t g_tile_dirty_bits[2][108];       // 80*43 = 3440 tiles -> 108 words per bank
+static uint32_t g_tile_dirty_bits[2][TILE_WORDS]; // 80*63 = 5040 tiles -> 158 words per bank
 static unsigned g_base_weather_hash = 0;
 static unsigned g_last_full_tick = 0;
 static DirtyRect g_prev_rects[2][MAX_RECTS];
 static unsigned  g_prev_rect_cnt[2] = { 0, 0 };
-static uint16_t  g_tile_sig[80 * 45];
+static uint16_t  g_tile_sig[80 * VIS_ROWS];
 static char      g_hud_cache1[2][97];
 static char      g_hud_cache2[2][97];
 static uint16_t  g_hud_fg2_bank[2] = { 0, 0 };
@@ -228,6 +266,71 @@ static void build_water_luts(void) {
     }
 }
 
+static void build_cel_lut(void) {
+    /* Exact 2 KB (4 * 256 * 2 B) RGB565 4-band Cel-Shading LUT matching ply2d defaults:
+     * band 0: 0.73x shadow (187/256), band 1: 0.87x (223/256),
+     * band 2: 1.01x lit (258/256),    band 3: 1.14x key highlight (292/256) */
+    static const unsigned mult[4] = { 187u, 223u, 258u, 292u };
+    for (int b = 0; b < 4; b++) {
+        unsigned m = mult[b];
+        for (unsigned i = 0; i < 256u; i++) {
+            uint16_t c = g_pal565[i];
+            unsigned r = (((c >> 11) & 0x1fu) * m) >> 8;
+            unsigned g = (((c >> 5) & 0x3fu) * m) >> 8;
+            unsigned bl = ((c & 0x1fu) * m) >> 8;
+            if (b == 0 && bl < 30u) bl += 1u; /* subtle cool ambient shadow */
+            if (r > 31u) r = 31u;
+            if (g > 63u) g = 63u;
+            if (bl > 31u) bl = 31u;
+            g_cel_lut[b][i] = pack565(r, g, bl);
+        }
+    }
+}
+
+static void build_span_sprites(void) {
+    /* Phase 2: Pack atlas.bin sprites into ply2d/cache SpanSprite horizontal RLE format */
+    g_span_run_used = 0;
+    g_span_px_used = 0;
+    for (unsigned sid = 0; sid < 66u; sid++) {
+        const SpriteDesc *s = &g_sdesc[sid];
+        SpanSprite *ss = &g_span_sprites[sid];
+        ss->w = s->w;
+        ss->h = s->h;
+        ss->anchor_x = s->anchor_x;
+        ss->anchor_y = s->anchor_y;
+        ss->run_start = g_span_run_used;
+        ss->run_count = 0;
+        const uint8_t *src = g_spix + s->offset;
+        for (int dy = 0; dy < s->h; dy++) {
+            const uint8_t *row = src + dy * s->w;
+            int dx = 0;
+            while (dx < s->w) {
+                while (dx < s->w && row[dx] == 0xffu) dx++;
+                if (dx >= s->w) break;
+                int start = dx;
+                uint8_t flags = 0;
+                while (dx < s->w && row[dx] != 0xffu) {
+                    uint8_t c = row[dx];
+                    if (c >= 0xf0u && c <= 0xf3u) flags |= 1u;
+                    dx++;
+                }
+                int len = dx - start;
+                if (g_span_run_used < MAX_SPAN_RUNS && (uint32_t)g_span_px_used + (uint32_t)len <= MAX_SPAN_PX) {
+                    SpanRun *sr = &g_span_runs[g_span_run_used++];
+                    sr->dy = (uint8_t)dy;
+                    sr->dx = (uint8_t)start;
+                    sr->len = (uint8_t)len;
+                    sr->flags = flags;
+                    sr->px_off = g_span_px_used;
+                    memcpy(g_span_px + g_span_px_used, row + start, (size_t)len);
+                    g_span_px_used = (uint16_t)(g_span_px_used + len);
+                    ss->run_count++;
+                }
+            }
+        }
+    }
+}
+
 int vdma_atlas_init(void) {
     uint32_t len = (uint32_t)(atlas_bin_end - atlas_bin);
     if (len < sizeof(AtlasHeader)) return 0;
@@ -258,6 +361,8 @@ int vdma_atlas_init(void) {
     g_cur_tod = 0u;
     g_base_tod = 99u;
     build_water_luts();
+    build_cel_lut();
+    build_span_sprites();
     g_base_valid = 0;
     g_bank_dirty_full[0] = 1;
     g_bank_dirty_full[1] = 1;
@@ -348,10 +453,10 @@ static void blit_sprite_clip(uint16_t *fb, unsigned sprite_id, int ox, int oy,
                              unsigned tribe, int flip, int flash, int eclipse,
                              int max_y, DirtyRect *out_rect) {
     if (sprite_id >= 66u) return;
-    const SpriteDesc *s = &g_sdesc[sprite_id];
-    int sw = s->w, sh = s->h;
-    int x0 = ox - s->anchor_x;
-    int y0 = oy - s->anchor_y;
+    const SpanSprite *ss = &g_span_sprites[sprite_id];
+    int sw = ss->w, sh = ss->h;
+    int x0 = ox - ss->anchor_x;
+    int y0 = oy - ss->anchor_y;
     int rx0 = x0 < 0 ? 0 : x0;
     int ry0 = y0 < 0 ? 0 : y0;
     int rx1 = x0 + sw; if (rx1 > (int)VDMA_W) rx1 = (int)VDMA_W;
@@ -365,17 +470,48 @@ static void blit_sprite_clip(uint16_t *fb, unsigned sprite_id, int ox, int oy,
         out_rect->y1 = (int16_t)ry1;
     }
 
-    const uint8_t *src_base = g_spix + s->offset;
+    /* Phase 2: pure C ply2d SpanSprite horizontal RLE blit (ignoreZ: true opaque-run fast path) */
+    const uint16_t *pal = eclipse ? g_pal_eclipse : g_pal_tod[g_cur_tod & 3u];
+    const uint16_t *dye = &g_dye565[((tribe < 7u) ? tribe : 0u) * 4u];
     uint16_t white = g_pal565[31];
-    for (int py = ry0; py < ry1; py++) {
-        int sy = py - y0;
-        const uint8_t *row_src = src_base + sy * sw;
+    const SpanRun *runs = &g_span_runs[ss->run_start];
+    unsigned rcnt = ss->run_count;
+
+    for (unsigned i = 0; i < rcnt; i++) {
+        const SpanRun *sr = &runs[i];
+        int py = y0 + sr->dy;
+        if (py < ry0) continue;
+        if (py >= ry1) break; /* runs are sorted by dy ascending */
         uint16_t *row_dst = fb + py * (int)VDMA_W;
-        for (int px = rx0; px < rx1; px++) {
-            int sx = flip ? (sw - 1 - (px - x0)) : (px - x0);
-            uint8_t c = row_src[sx];
-            if (c == 0xffu) continue;
-            row_dst[px] = flash ? white : resolve_px(c, tribe, eclipse);
+        const uint8_t *px_src = g_span_px + sr->px_off;
+        int len = sr->len;
+        if (!flip) {
+            int px = x0 + sr->dx;
+            int k0 = (px < rx0) ? (rx0 - px) : 0;
+            int k1 = (px + len > rx1) ? (rx1 - px) : len;
+            if (flash) {
+                for (int k = k0; k < k1; k++) row_dst[px + k] = white;
+            } else if (!(sr->flags & 1u)) {
+                for (int k = k0; k < k1; k++) row_dst[px + k] = pal[px_src[k]];
+            } else {
+                for (int k = k0; k < k1; k++) {
+                    uint8_t c = px_src[k];
+                    row_dst[px + k] = (c >= 0xf0u && c <= 0xf3u) ? dye[c - 0xf0u] : pal[c];
+                }
+            }
+        } else {
+            int px_end = x0 + (sw - 1 - sr->dx);
+            for (int k = 0; k < len; k++) {
+                int px = px_end - k;
+                if (px < rx0) break;
+                if (px >= rx1) continue;
+                if (flash) {
+                    row_dst[px] = white;
+                } else {
+                    uint8_t c = px_src[k];
+                    row_dst[px] = (c >= 0xf0u && c <= 0xf3u) ? dye[c - 0xf0u] : pal[c];
+                }
+            }
         }
     }
 }
@@ -521,25 +657,49 @@ static void blit_sprite_clip_subrect(uint16_t *fb, unsigned sprite_id, int ox, i
                                      unsigned tribe, int flip, int eclipse,
                                      int clip_x0, int clip_y0, int clip_x1, int clip_y1) {
     if (sprite_id >= 66u) return;
-    const SpriteDesc *s = &g_sdesc[sprite_id];
-    int sw = s->w, sh = s->h;
-    int x0 = ox - s->anchor_x;
-    int y0 = oy - s->anchor_y;
+    const SpanSprite *ss = &g_span_sprites[sprite_id];
+    int sw = ss->w, sh = ss->h;
+    int x0 = ox - ss->anchor_x;
+    int y0 = oy - ss->anchor_y;
     int rx0 = x0 < clip_x0 ? clip_x0 : x0;
     int ry0 = y0 < clip_y0 ? clip_y0 : y0;
     int rx1 = x0 + sw; if (rx1 > clip_x1) rx1 = clip_x1;
     int ry1 = y0 + sh; if (ry1 > clip_y1) ry1 = clip_y1;
     if (rx0 >= rx1 || ry0 >= ry1) return;
-    const uint8_t *src_base = g_spix + s->offset;
-    for (int py = ry0; py < ry1; py++) {
-        int sy = py - y0;
-        const uint8_t *row_src = src_base + sy * sw;
+
+    const uint16_t *pal = eclipse ? g_pal_eclipse : g_pal_tod[g_cur_tod & 3u];
+    const uint16_t *dye = &g_dye565[((tribe < 7u) ? tribe : 0u) * 4u];
+    const SpanRun *runs = &g_span_runs[ss->run_start];
+    unsigned rcnt = ss->run_count;
+    for (unsigned i = 0; i < rcnt; i++) {
+        const SpanRun *sr = &runs[i];
+        int py = y0 + sr->dy;
+        if (py < ry0) continue;
+        if (py >= ry1) break;
         uint16_t *row_dst = fb + py * (int)VDMA_W;
-        for (int px = rx0; px < rx1; px++) {
-            int sx = flip ? (sw - 1 - (px - x0)) : (px - x0);
-            uint8_t c = row_src[sx];
-            if (c == 0xffu) continue;
-            row_dst[px] = resolve_px(c, tribe, eclipse);
+        const uint8_t *px_src = g_span_px + sr->px_off;
+        int len = sr->len;
+        if (!flip) {
+            int px = x0 + sr->dx;
+            int k0 = (px < rx0) ? (rx0 - px) : 0;
+            int k1 = (px + len > rx1) ? (rx1 - px) : len;
+            if (!(sr->flags & 1u)) {
+                for (int k = k0; k < k1; k++) row_dst[px + k] = pal[px_src[k]];
+            } else {
+                for (int k = k0; k < k1; k++) {
+                    uint8_t c = px_src[k];
+                    row_dst[px + k] = (c >= 0xf0u && c <= 0xf3u) ? dye[c - 0xf0u] : pal[c];
+                }
+            }
+        } else {
+            int px_end = x0 + (sw - 1 - sr->dx);
+            for (int k = 0; k < len; k++) {
+                int px = px_end - k;
+                if (px < rx0) break;
+                if (px >= rx1) continue;
+                uint8_t c = px_src[k];
+                row_dst[px] = (c >= 0xf0u && c <= 0xf3u) ? dye[c - 0xf0u] : pal[c];
+            }
         }
     }
 }
@@ -625,8 +785,9 @@ static void draw_water_tile_fx(uint16_t *fb, const uint8_t *terrain, const uint8
         }
     }
 
-    int base_row = ty * 8;
-    int max_r = (base_row + 8 > HUD_Y) ? (HUD_Y - base_row) : 8;
+    int base_row = row_sy(ty);
+    int tile_h = row_sy(ty + 1) - base_row;
+    int max_r = (base_row + tile_h > HUD_Y) ? (HUD_Y - base_row) : tile_h;
     int bx = tx * 8;
     int is_shallow = (tv == 1u || bv == 8u);
     // Storm & breeze move slightly faster; clear/drought stay calm & glassy.
@@ -674,8 +835,8 @@ static void draw_water_tile_fx(uint16_t *fb, const uint8_t *terrain, const uint8
             if (land_n || land_s || land_w || land_e) {
                 int tide = (((gx + gy) >> 3) + (int)(spd_shift >> 1)) & 3;
                 int foam_d = (lw == 3u || tide == 0) ? 2 : 1;
-                int hit_outer = (land_n && r == 0) || (land_s && r == 7) || (land_w && c == 0) || (land_e && c == 7);
-                int hit_inner = (foam_d == 2) && ((land_n && r == 1) || (land_s && r == 6) || (land_w && c == 1) || (land_e && c == 6));
+                int hit_outer = (land_n && r == 0) || (land_s && r == max_r - 1) || (land_w && c == 0) || (land_e && c == 7);
+                int hit_inner = (foam_d == 2) && ((land_n && r == 1) || (land_s && r == max_r - 2) || (land_w && c == 1) || (land_e && c == 6));
                 if (hit_outer) col = (lw == 3u) ? c_foam : c_foam_soft;
                 else if (hit_inner) col = is_shallow ? c_shal_hi : c_mid;
             }
@@ -700,13 +861,14 @@ static void apply_territory_overlay_tile(uint16_t *fb, const uint8_t *territory,
     int bs = (wy + 1 >= GRID_H) || (territory[ci + GRID_W] != tr);
     int bw = (wx == 0) || (territory[ci - 1] != tr);
     int be = (wx + 1 >= GRID_W) || (territory[ci + 1] != tr);
-    int base_row = ty * 8;
-    int max_r = (base_row + 8 > HUD_Y) ? (HUD_Y - base_row) : 8;
+    int base_row = row_sy(ty);
+    int tile_h = row_sy(ty + 1) - base_row;
+    int max_r = (base_row + tile_h > HUD_Y) ? (HUD_Y - base_row) : tile_h;
     int bx = tx * 8;
     for (int r = 0; r < max_r; r++) {
         uint16_t *dst = fb + (base_row + r) * (int)VDMA_W + bx;
         for (int c = 0; c < 8; c++) {
-            int is_b = (bn && r == 0) || (bs && r == 7) || (bw && c == 0) || (be && c == 7);
+            int is_b = (bn && r == 0) || (bs && r == max_r - 1) || (bw && c == 0) || (be && c == 7);
             if (is_b || (((r ^ c) & 1) == 0)) {
                 dst[c] = territory_tint_565(dst[c], tr, is_b);
             }
@@ -788,15 +950,17 @@ static void rebuild_global_layer(
     g_vdma_full_frames++;
 }
 
-static void draw_tile_to_fb(uint32_t *fb32, const uint16_t *pal,
-                            int tx, int ty, unsigned tidx) {
+static void draw_tile_to_fb_y(uint32_t *fb32, const uint16_t *pal,
+                              int tx, int base_row, int tile_h, unsigned tidx) {
     const uint8_t *tp = g_tiles + tidx * 64u;
-    int base_row = ty * 8;
-    int max_r = (base_row + 8 > HUD_Y) ? (HUD_Y - base_row) : 8;
     int bx_word = tx * 4;
-    for (int r = 0; r < max_r; r++) {
-        uint32_t *dst = fb32 + (base_row + r) * 320 + bx_word;
-        const uint8_t *sr = tp + r * 8;
+    for (int r = 0; r < tile_h; r++) {
+        int py = base_row + r;
+        if (py < 0 || py >= HUD_Y) continue;
+        int sr_i = (r * 8) / (tile_h > 0 ? tile_h : 1);
+        if (sr_i > 7) sr_i = 7;
+        uint32_t *dst = fb32 + py * 320 + bx_word;
+        const uint8_t *sr = tp + sr_i * 8;
         dst[0] = ((uint32_t)pal[sr[1]] << 16) | pal[sr[0]];
         dst[1] = ((uint32_t)pal[sr[3]] << 16) | pal[sr[2]];
         dst[2] = ((uint32_t)pal[sr[5]] << 16) | pal[sr[4]];
@@ -804,15 +968,17 @@ static void draw_tile_to_fb(uint32_t *fb32, const uint16_t *pal,
     }
 }
 
-static void draw_tile_overlay_transparent(uint16_t *fb, const uint16_t *pal,
-                                          int tx, int ty, unsigned tidx) {
+static void draw_tile_overlay_transparent_y(uint16_t *fb, const uint16_t *pal,
+                                            int tx, int base_row, int tile_h, unsigned tidx) {
     const uint8_t *tp = g_tiles + tidx * 64u;
-    int base_row = ty * 8;
-    int max_r = (base_row + 8 > HUD_Y) ? (HUD_Y - base_row) : 8;
     int bx = tx * 8;
-    for (int r = 0; r < max_r; r++) {
-        uint16_t *dst = fb + (base_row + r) * (int)VDMA_W + bx;
-        const uint8_t *sr = tp + r * 8;
+    for (int r = 0; r < tile_h; r++) {
+        int py = base_row + r;
+        if (py < 0 || py >= HUD_Y) continue;
+        int sr_i = (r * 8) / (tile_h > 0 ? tile_h : 1);
+        if (sr_i > 7) sr_i = 7;
+        uint16_t *dst = fb + py * (int)VDMA_W + bx;
+        const uint8_t *sr = tp + sr_i * 8;
         for (int c = 0; c < 8; c++) {
             uint8_t idx = sr[c];
             if (idx == 0xffu) continue;
@@ -961,24 +1127,69 @@ static uint16_t biome_color_continuous(int h, int slope, const uint16_t *pal, in
     return c;
 }
 
-static void render_seamless_terrain_cell(uint16_t *fb, const uint16_t *pal,
-                                         int tx, int ty, int wx, int wy, int max_r) {
+static void draw_diorama_cliff_skirt(uint16_t *fb, const uint8_t *terrain,
+                                     int tx, int ty, int wx, int wy,
+                                     int z_here, int z_south, uint8_t tv_here, int eclipse) {
+    int y_bot_base = row_sy(ty + 1);
+    if (y_bot_base > HUD_Y) y_bot_base = HUD_Y;
+    int y_top = y_bot_base - z_here;
+    int y_bot = (ty == VIS_ROWS - 1) ? HUD_Y : (y_bot_base - z_south);
+    if (y_top < 0) y_top = 0;
+    if (y_bot > HUD_Y) y_bot = HUD_Y;
+    if (y_top >= y_bot) return;
+
     int bx = tx * 8;
-    int base_row = ty * 8;
+    int south_sea = (wy + 1 < GRID_H) && (terrain[(wy + 1) * GRID_W + wx] <= 1u);
+    const uint16_t (*cel)[256] = g_cel_lut;
+    const uint16_t *pal = eclipse ? g_pal_eclipse : g_pal_tod[g_cur_tod & 3u];
+    uint16_t lip_c = (tv_here == 5u) ? pal[119] :
+                     (tv_here == 4u) ? pal[115] :
+                     (tv_here == 2u) ? pal[5] : cel[2][10];
+    uint16_t soil_c = (tv_here == 2u) ? cel[1][106] : cel[1][124];
+    uint16_t rock_lo = cel[0][113];
+    uint16_t rock_hi = cel[1][114];
+    uint16_t ao_seam = cel[0][112];
+    uint16_t foam_seam = pal[4];
+
+    for (int py = y_top; py < y_bot; py++) {
+        int dy = py - y_top;
+        int is_last = (py == y_bot - 1);
+        uint16_t *dst = fb + py * (int)VDMA_W + bx;
+        for (int c = 0; c < 8; c++) {
+            if (is_last && south_sea) {
+                dst[c] = (((wx * 8 + c + ty) & 3) == 0) ? foam_seam : pack565(7, 36, 23);
+            } else if (dy == 0) {
+                dst[c] = lip_c;
+            } else if (dy == 1 && tv_here != 5u) {
+                dst[c] = soil_c;
+            } else if (is_last) {
+                dst[c] = ao_seam;
+            } else {
+                dst[c] = (((wx * 8 + c + (dy >> 1)) & 1) == 0) ? rock_lo : rock_hi;
+            }
+        }
+    }
+}
+
+static void render_seamless_terrain_cell(uint16_t *fb, const uint16_t *pal,
+                                         int tx, int base_row, int tile_h, int wx, int wy) {
+    int bx = tx * 8;
     int wpx0 = wx * 8;
     int wpy0 = wy * 8;
     int collapse = (g_vdma_era == 4u);
-    for (int r = 0; r < max_r; r++) {
-        int wpy = wpy0 + r;
-        uint16_t *dst = fb + (base_row + r) * (int)VDMA_W + bx;
+    int div_h = tile_h > 0 ? tile_h : 1;
+    for (int r = 0; r < tile_h; r++) {
+        int py = base_row + r;
+        if (py < 0 || py >= HUD_Y) continue;
+        int wpy = wpy0 + ((r * 8) / div_h);
+        uint16_t *dst = fb + py * (int)VDMA_W + bx;
         for (int c = 0; c < 8; c++) {
             int wpx = wpx0 + c;
             int h = elev_sample_px(wpx, wpy) + vnoise_px(wpx, wpy);
             int hx = elev_sample_px(wpx + 2, wpy);
             int hy = elev_sample_px(wpx, wpy + 2);
-            /* V23: Align hillshading light vector to ply2d keyDir=[-0.52, -0.40, 0.75] */
+            /* Align hillshading light vector to ply2d keyDir=[-0.52, -0.40, 0.75] */
             int slope = ((h - hx) * 52 + (h - hy) * 40) >> 5;
-            /* Fine organic pixel-grain micro-variation (breaks flat bands smoothly) */
             int grain = (int)(hash2d(wpx, wpy) & 3u) - 1;
             int hf = h + grain;
             if (hf < 0) hf = 0;
@@ -994,115 +1205,121 @@ static void draw_terrain_cell_to_base(uint16_t *fb, uint32_t *fb32, const uint16
                                       uint8_t tv, uint8_t bv, uint8_t fg,
                                       int tx, int ty, int wx, int wy,
                                       unsigned frame, unsigned wphase, int eclipse) {
+    int y0 = row_sy(ty);
+    int y1 = row_sy(ty + 1);
+    if (y1 > HUD_Y) y1 = HUD_Y;
+    int tile_h = y1 - y0;
+    if (tile_h <= 0) return;
+
+    unsigned ci = (unsigned)(wy * GRID_W + wx);
+    int z_here = (g_elev_valid && tv >= 2u && bv != 8u && bv != 11u) ? elev_to_lift(g_elev[ci]) : 0;
+    int base_row = y0 - z_here;
+    int bx = tx * 8;
+
     if (bv == 11u) {
-        // V7 Multi-tile Stone Arch Bridge: water underneath, piers, arch shadow & parapets
         draw_water_tile_fx(fb, terrain, weather, tv, 0u, tx, ty, wx, wy, wphase, eclipse);
-        int base_row = ty * 8;
-        int max_r = (base_row + 8 > HUD_Y) ? (HUD_Y - base_row) : 8;
-        int bx = tx * 8;
-        unsigned ci = (unsigned)(wy * GRID_W + wx);
         uint16_t deck = pal[116];
         uint16_t curb = pal[119];
         uint16_t rail = pal[113];
         uint16_t shd  = pal[112];
-        // Horizontal stone arch deck + top/bottom stone parapets + water shadow underneath
-        (void)ci;
         for (int c = 0; c < 8; c++) {
-            if (max_r > 0) fb[base_row * (int)VDMA_W + bx + c] = curb;
-            if (max_r > 1) fb[(base_row + 1) * (int)VDMA_W + bx + c] = rail;
-            if (max_r > 2) fb[(base_row + 2) * (int)VDMA_W + bx + c] = ((c & 3) == 0) ? curb : deck;
-            if (max_r > 3) fb[(base_row + 3) * (int)VDMA_W + bx + c] = deck;
-            if (max_r > 4) fb[(base_row + 4) * (int)VDMA_W + bx + c] = ((c & 3) == 2) ? curb : deck;
-            if (max_r > 5) fb[(base_row + 5) * (int)VDMA_W + bx + c] = rail;
-            if (max_r > 6) fb[(base_row + 6) * (int)VDMA_W + bx + c] = (c == 0 || c == 7) ? rail : shd;
-            if (max_r > 7) fb[(base_row + 7) * (int)VDMA_W + bx + c] = shadow565_soft(fb[(base_row + 7) * (int)VDMA_W + bx + c]);
+            if (tile_h > 0) fb[y0 * (int)VDMA_W + bx + c] = curb;
+            if (tile_h > 1) fb[(y0 + 1) * (int)VDMA_W + bx + c] = ((c & 3) == 0) ? curb : deck;
+            if (tile_h > 2) fb[(y0 + 2) * (int)VDMA_W + bx + c] = deck;
+            if (tile_h > 3) fb[(y0 + 3) * (int)VDMA_W + bx + c] = rail;
+            if (tile_h > 4) fb[(y0 + 4) * (int)VDMA_W + bx + c] = (c == 0 || c == 7) ? rail : shd;
         }
-        // Subtle stone arch cutout shadow under mid-span
-        if (max_r > 6) {
-            fb[(base_row + 6) * (int)VDMA_W + bx + 3] = pal[0];
-            fb[(base_row + 6) * (int)VDMA_W + bx + 4] = pal[0];
+        if (tile_h > 4) {
+            fb[(y0 + 4) * (int)VDMA_W + bx + 3] = pal[0];
+            fb[(y0 + 4) * (int)VDMA_W + bx + 4] = pal[0];
         }
     } else if (bv == 1u) {
-        // Road (tile 13) over seamless continuous ground (no 8x8 tile seam!)
-        int base_row = ty * 8;
-        int max_r = (base_row + 8 > HUD_Y) ? (HUD_Y - base_row) : 8;
-        if (g_elev_valid) render_seamless_terrain_cell(fb, pal, tx, ty, wx, wy, max_r);
+        if (g_elev_valid) render_seamless_terrain_cell(fb, pal, tx, base_row, tile_h, wx, wy);
         else {
             unsigned bg_tidx = terrain_tile_index(tv, 0u, fg, wx, wy, frame);
-            draw_tile_to_fb(fb32, pal, tx, ty, bg_tidx);
+            draw_tile_to_fb_y(fb32, pal, tx, base_row, tile_h, bg_tidx);
         }
-        draw_tile_overlay_transparent(fb, pal, tx, ty, 13u);
+        draw_tile_overlay_transparent_y(fb, pal, tx, base_row, tile_h, 13u);
     } else if (bv == 8u) {
-        /* Keep castle moats crisp and distinct */
         draw_water_tile_fx(fb, terrain, weather, tv, bv, tx, ty, wx, wy, wphase, eclipse);
     } else if (tv == 0u || tv == 1u) {
-        /* V22: Organic curved coastline via continuous per-pixel elevation interpolation! */
-        int base_row = ty * 8;
-        int max_r = (base_row + 8 > HUD_Y) ? (HUD_Y - base_row) : 8;
-        if (g_elev_valid) render_seamless_terrain_cell(fb, pal, tx, ty, wx, wy, max_r);
+        if (g_elev_valid) render_seamless_terrain_cell(fb, pal, tx, y0, tile_h, wx, wy);
         else draw_water_tile_fx(fb, terrain, weather, tv, bv, tx, ty, wx, wy, wphase, eclipse);
     } else {
-        int base_row = ty * 8;
-        int max_r = (base_row + 8 > HUD_Y) ? (HUD_Y - base_row) : 8;
-        int bx = tx * 8;
-        /* V21: Seamless continuous per-pixel terrain for natural land/sand/hills/peaks! */
         if (g_elev_valid && bv == 0u) {
-            render_seamless_terrain_cell(fb, pal, tx, ty, wx, wy, max_r);
+            render_seamless_terrain_cell(fb, pal, tx, base_row, tile_h, wx, wy);
         } else {
             unsigned tidx = terrain_tile_index(tv, bv, fg, wx, wy, frame);
-            draw_tile_to_fb(fb32, pal, tx, ty, tidx);
+            draw_tile_to_fb_y(fb32, pal, tx, base_row, tile_h, tidx);
         }
-        /* Keep stepped quarry benches & terraced farmland on mountain tiles */
-        if (tv >= 4u && bv == 0u && max_r == 8) {
-            unsigned ci = (unsigned)(wy * GRID_W + wx);
+        if (tv >= 4u && bv == 0u && tile_h >= 4 && base_row >= 0 && base_row + 3 < HUD_Y) {
             uint8_t ql = quarry ? quarry[ci] : 0u;
             if (ql & 0x80u) {
                 uint16_t t_crop = pal[41], t_gold = pal[148], t_lip = pal[113];
-                for (int r = 0; r < 8; r += 2) {
-                    uint16_t *r0 = fb + (base_row + r) * (int)VDMA_W + bx;
-                    uint16_t *r1 = fb + (base_row + r + 1) * (int)VDMA_W + bx;
-                    uint16_t band = ((r == 2 || r == 6) ? t_gold : t_crop);
-                    for (int c = 0; c < 8; c++) { r0[c] = (c == 0 || c == 7) ? t_lip : band; r1[c] = t_lip; }
+                for (int r = 0; r < tile_h; r += 2) {
+                    int py = base_row + r;
+                    if (py >= HUD_Y) break;
+                    uint16_t *r0 = fb + py * (int)VDMA_W + bx;
+                    uint16_t band = ((r == 2) ? t_gold : t_crop);
+                    for (int c = 0; c < 8; c++) r0[c] = (c == 0 || c == 7) ? t_lip : band;
                 }
             } else if (ql > 0u) {
                 uint16_t q_cut = pal[125], q_step = pal[113];
-                for (int r = 2; r < 8; r += 2) {
-                    int lim = (ql >= 3u) ? 7 : ((ql == 2u) ? 6 : 5);
-                    uint16_t *qrow = fb + (base_row + r) * (int)VDMA_W + bx;
-                    uint16_t *srow = fb + (base_row + r - 1) * (int)VDMA_W + bx;
+                int lim = (ql >= 3u) ? 7 : ((ql == 2u) ? 6 : 5);
+                for (int r = 1; r < tile_h; r += 2) {
+                    int py = base_row + r;
+                    if (py <= 0 || py >= HUD_Y) continue;
+                    uint16_t *qrow = fb + py * (int)VDMA_W + bx;
+                    uint16_t *srow = fb + (py - 1) * (int)VDMA_W + bx;
                     for (int c = 1; c < lim; c++) { srow[c] = q_cut; qrow[c] = q_step; }
                 }
             }
         }
-        /* Subtle wildflowers scattered organically on meadow pixels */
-        if (tv == 3u && bv == 0u && max_r == 8 && g_vdma_era != 4u) {
+        if (tv == 3u && bv == 0u && tile_h >= 4 && g_vdma_era != 4u) {
             unsigned vh = hash2d(wx + 19, wy - 7);
             if ((vh & 15u) == 1u || (vh & 15u) == 2u) {
                 int rx = 1 + (int)((vh >> 5) & 5u);
-                int ry = 1 + (int)((vh >> 8) & 5u);
-                fb[(base_row + ry) * (int)VDMA_W + bx + rx] = ((vh & 1u) ? pal[148] : pal[134]);
+                int ry = 1 + (int)((vh >> 8) % (unsigned)(tile_h - 1));
+                int py = base_row + ry;
+                if (py >= 0 && py < HUD_Y) {
+                    fb[py * (int)VDMA_W + bx + rx] = ((vh & 1u) ? pal[148] : pal[134]);
+                }
             }
         }
     }
 
-    // Subtle regional atmospheric tint for Rain / Storm land tiles (fast 32-bit dual-pixel ops).
+    /* Draw crisp 2.5D south-facing vertical rock/soil cliff skirt whenever elevated above southern neighbor */
+    if (g_elev_valid && z_here > 0) {
+        int z_south = 0;
+        if (wy + 1 < GRID_H) {
+            unsigned sci = (unsigned)((wy + 1) * GRID_W + wx);
+            uint8_t stv = terrain[sci], sbv = 0u;
+            (void)sbv;
+            z_south = (stv >= 2u) ? elev_to_lift(g_elev[sci]) : 0;
+        }
+        if (z_here > z_south || ty == VIS_ROWS - 1) {
+            draw_diorama_cliff_skirt(fb, terrain, tx, ty, wx, wy, z_here, z_south, tv, eclipse);
+        }
+    }
+
     uint8_t lw = zone_weather_at(weather, wx, wy);
     if ((lw == 2u || lw == 3u) && !(tv == 0u || tv == 1u || bv == 8u)) {
-        int base_row = ty * 8;
-        int max_r = (base_row + 8 > HUD_Y) ? (HUD_Y - base_row) : 8;
         int bx_word = tx * 4;
         if (lw == 3u) {
-            for (int r = 0; r < max_r; r++) {
-                uint32_t *dst32 = fb32 + (base_row + r) * 320 + bx_word;
+            for (int r = 0; r < tile_h; r++) {
+                int py = base_row + r;
+                if (py < 0 || py >= HUD_Y) continue;
+                uint32_t *dst32 = fb32 + py * 320 + bx_word;
                 dst32[0] = darken565_12pct_32(dst32[0]);
                 dst32[1] = darken565_12pct_32(dst32[1]);
                 dst32[2] = darken565_12pct_32(dst32[2]);
                 dst32[3] = darken565_12pct_32(dst32[3]);
             }
         } else {
-            int bx = tx * 8;
-            for (int r = 0; r < max_r; r++) {
-                uint16_t *dst = fb + (base_row + r) * (int)VDMA_W + bx;
+            for (int r = 0; r < tile_h; r++) {
+                int py = base_row + r;
+                if (py < 0 || py >= HUD_Y) continue;
+                uint16_t *dst = fb + py * (int)VDMA_W + bx;
                 for (int c = (r & 1); c < 8; c += 2) dst[c] = darken565_12pct(dst[c]);
             }
         }
@@ -1122,8 +1339,9 @@ static void rebuild_base_layer(
     int show_terr = (view_mode == 2u);
     if (!g_elev_valid) build_elevation_field(terrain);
 
-    for (int ty = 0; ty < 43; ty++) {
+    for (int ty = 0; ty < VIS_ROWS; ty++) {
         int wy = cam_y + ty;
+        if (wy >= GRID_H) break;
         for (int tx = 0; tx < 80; tx++) {
             int wx = cam_x + tx;
             unsigned ci = (unsigned)(wy * GRID_W + wx);
@@ -1133,15 +1351,15 @@ static void rebuild_base_layer(
             if (show_terr) {
                 apply_territory_overlay_tile(fb, territory, tx, ty, wx, wy);
             }
-            if (ty < 45) {
-                g_tile_sig[ty * 80 + tx] = cell_sig(tv, res[ci], amt[ci], bv, owner[ci], farm_growth[ci]);
-            }
+            g_tile_sig[ty * 80 + tx] = cell_sig(tv, res[ci], amt[ci], bv, owner[ci], farm_growth[ci]);
         }
     }
 
-    for (int ty = 0; ty < 43; ty++) {
+    for (int ty = 0; ty < VIS_ROWS; ty++) {
         int wy = cam_y + ty;
-        int oy = ty * 8 + 7;
+        if (wy >= GRID_H) break;
+        int y_bot = row_sy(ty + 1);
+        if (y_bot > HUD_Y) y_bot = HUD_Y;
         for (int tx = 0; tx < 80; tx++) {
             int wx = cam_x + tx;
             unsigned ci = (unsigned)(wy * GRID_W + wx);
@@ -1160,7 +1378,6 @@ static void rebuild_base_layer(
                 else sid = frame ? 65 : 64;
                 tribe = 0u;
             } else if (r == 1u && amt[ci] > 0u) {
-                /* V11 Castle unobstructed rule: hide stray trees right around/in front of Royal Castle */
                 int near_castle = 0;
                 for (int cdy = -2; cdy <= 0 && !near_castle; cdy++) {
                     int cy2 = wy + cdy; if (cy2 < 0 || cy2 >= GRID_H) continue;
@@ -1173,7 +1390,7 @@ static void rebuild_base_layer(
                     sid = tree_sprite_id(species[ci], amt[ci]);
                     unsigned th = hash2d(wx + 3, wy + 13);
                     flip = (int)(th & 1u);
-                    jx = (int)((th >> 1) % 3u) - 1; // V16: unified ±1px jitter across full/inc/Y-sort
+                    jx = (int)((th >> 1) % 3u) - 1;
                     jy = (int)((th >> 4) % 3u) - 1;
                 }
             } else if (r == 2u) {
@@ -1184,12 +1401,13 @@ static void rebuild_base_layer(
                 sid = 18;
             }
             if (sid >= 0) {
-                // Bake proportional contact shadow under grand multi-tile trees/buildings/World Tree
+                int z_lift = (g_elev_valid && terrain[ci] >= 2u && b != 8u && b != 11u) ? elev_to_lift(g_elev[ci]) : 0;
+                int oy = y_bot - 1 - z_lift + jy;
                 if (b != 1u && b != 4u && b != 8u && b != 11u) {
                     int sw = (sid == 33) ? 14 : ((r == 5u) ? 12 : ((b == 6u || b == 12u || b == 13u || b == 16u) ? 10 : ((b != 0u) ? 7 : ((r == 1u && amt[ci] >= 10u) ? 7 : 5))));
-                    draw_contact_shadow(fb, tx * 8 + 4 + jx, oy + jy, sw, HUD_Y, 0);
+                    draw_contact_shadow(fb, tx * 8 + 4 + jx, oy, sw, HUD_Y, 0);
                 }
-                blit_sprite_clip(fb, (unsigned)sid, tx * 8 + 4 + jx, oy + jy, tribe, flip, 0, eclipse, HUD_Y, 0);
+                blit_sprite_clip(fb, (unsigned)sid, tx * 8 + 4 + jx, oy, tribe, flip, 0, eclipse, HUD_Y, 0);
             }
         }
     }
@@ -1610,51 +1828,25 @@ void vdma_render_world(
                 }
             }
         } else {
-            // 2. V22: Zero 1/8 band BASE_FB water sweep (prevents horizontal flicker);
-            //    sync ONLY dirty tiles & rely on 3f. dynamic ocean overlay inside dirty rects!
-            uint8_t update_band = 0u;
-            uint8_t sync_mask = g_water_band_dirty[back_bank];
+            // 2. Phase 2 fast dirty-tile sync: half-frame row interleave + word-skip dirty bits!
             g_water_band_dirty[back_bank] = 0;
-            for (int ty = 0; ty < 43; ty++) {
+            int row_parity = (int)(g_vdma_frames & 1u);
+            for (int ty = row_parity; ty < VIS_ROWS; ty += 2) {
                 int wy = cam_y + ty;
-                uint8_t row_bit = (uint8_t)(1u << (wy & 7));
-                int do_wave_gen = (update_band & row_bit) != 0u;
-                int do_wave_sync = (sync_mask & row_bit) != 0u;
+                if (wy >= GRID_H) break;
+                int y0 = row_sy(ty);
+                int y1 = row_sy(ty + 1);
+                if (y1 > HUD_Y) y1 = HUD_Y;
                 for (int tx = 0; tx < 80; tx++) {
                     int wx = cam_x + tx;
                     unsigned ci = (unsigned)(wy * GRID_W + wx);
                     unsigned ti = (unsigned)(ty * 80 + tx);
                     uint8_t tv = terrain[ci], bv = bldg[ci];
                     uint16_t sig = cell_sig(tv, res[ci], amt[ci], bv, owner[ci], farm_growth[ci]);
-                    int sig_changed = (sig != g_tile_sig[ti]);
-                    int is_water = (tv <= 1u || bv == 8u || bv == 11u);
-                    int rv = res[ci];
-                    int moat_castle_locked = 0;
-                    if (is_water && do_wave_gen && !sig_changed) {
-                        /* V16 FIX: Lock moat tiles & water under/adjacent to tall sprites so wave sweep never bites chunks out of roofs/canopies/castles! */
-                        if (bv == 8u) {
-                            moat_castle_locked = 1;
-                        } else {
-                            for (int cdy = -2; cdy <= 2 && !moat_castle_locked; cdy++) {
-                                int cy2 = wy + cdy; if (cy2 < 0 || cy2 >= GRID_H) continue;
-                                for (int cdx = -2; cdx <= 2; cdx++) {
-                                    int cx2 = wx + cdx; if (cx2 < 0 || cx2 >= GRID_W) continue;
-                                    unsigned nci = (unsigned)(cy2 * GRID_W + cx2);
-                                    uint8_t nb = bldg[nci];
-                                    if (nb == 10u || res[nci] == 5u) { moat_castle_locked = 1; break; }
-                                    if (cdy >= 0 && cdy <= 2 && cdx >= -1 && cdx <= 1) {
-                                        if ((nb != 0u && nb != 1u && nb != 4u && nb != 8u && nb != 11u) ||
-                                            (res[nci] == 1u && amt[nci] > 0u)) {
-                                            moat_castle_locked = 1;
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if (sig_changed || (do_wave_gen && is_water && !moat_castle_locked)) {
+                    if (sig != g_tile_sig[ti]) {
                         g_tile_sig[ti] = sig;
+                        int rv = res[ci];
+                        int z_lift = (g_elev_valid && tv >= 2u && bv != 8u && bv != 11u) ? elev_to_lift(g_elev[ci]) : 0;
                         draw_terrain_cell_to_base((uint16_t *)BASE_FB, (uint32_t *)BASE_FB, pal,
                                                   terrain, weather, quarry, tv, bv, farm_growth[ci],
                                                   tx, ty, wx, wy, frame, wphase, eclipse);
@@ -1685,46 +1877,58 @@ void vdma_render_world(
                         else if (rv == 3 && amt[ci] > 0) sid = tv == 5 ? 22 : 23;
                         else if (rv == 4) sid = 18;
                         if (sid >= 0) {
+                            int oy = y1 - 1 - z_lift + jy;
                             if (bv != 1u && bv != 4u && bv != 8u && bv != 11u) {
                                 int sw = (sid == 33) ? 14 : ((rv == 5) ? 12 : ((bv != 0u) ? 7 : ((rv == 1 && amt[ci] >= 10u) ? 7 : 5)));
-                                draw_contact_shadow((uint16_t *)BASE_FB, tx * 8 + 4 + jx, ty * 8 + 7 + jy, sw, HUD_Y, 0);
+                                draw_contact_shadow((uint16_t *)BASE_FB, tx * 8 + 4 + jx, oy, sw, HUD_Y, 0);
                             }
-                            blit_sprite_clip((uint16_t *)BASE_FB, (unsigned)sid, tx * 8 + 4 + jx, ty * 8 + 7 + jy, tr, flip, 0, eclipse, HUD_Y, 0);
+                            blit_sprite_clip((uint16_t *)BASE_FB, (unsigned)sid, tx * 8 + 4 + jx, oy, tr, flip, 0, eclipse, HUD_Y, 0);
                         }
-                        if (sig_changed) {
-                            if (sid == 33 || rv == 5) {
-                                /* Rare Royal Castle or World Tree stage change: sync full frame cleanly on both banks */
-                                g_bank_dirty_full[0] = 1;
-                                g_bank_dirty_full[1] = 1;
-                            } else if (bv != 0u && bv != 1u && bv != 4u && bv != 8u && bv != 11u) {
-                                /* V17 FIX: Sync exact 3x3 building footprint to back_bank IMMEDIATELY (no top-down lag)
-                                 * and mark active_bank dirty so both banks stay 100% symmetric. */
-                                int bx0 = (tx > 0 ? tx - 1 : 0) * 8;
-                                int by0 = (ty > 1 ? ty - 2 : 0) * 8;
-                                int bx1 = (tx + 2 < 80 ? tx + 2 : 80) * 8;
-                                int by1 = (ty + 1 < 43 ? ty + 1 : 43) * 8;
-                                copy_rect_from_base(fb, base_fb, bx0, by0, bx1, by1);
-                                dcache_flush_rect(back_addr, bx0, by0, bx1, by1);
-                                for (int dty = -2; dty <= 0; dty++) {
-                                    int ny = ty + dty; if (ny < 0 || ny >= 43) continue;
-                                    for (int dtx = -1; dtx <= 1; dtx++) {
-                                        int nx = tx + dtx; if (nx < 0 || nx >= 80) continue;
-                                        unsigned nti = (unsigned)(ny * 80 + nx);
-                                        tile_dirty_set(active_bank, nti);
-                                    }
+                        if (sid == 33 || rv == 5) {
+                            g_bank_dirty_full[0] = 1;
+                            g_bank_dirty_full[1] = 1;
+                        } else if (bv != 0u && bv != 1u && bv != 4u && bv != 8u && bv != 11u) {
+                            int bx0 = (tx > 0 ? tx - 1 : 0) * 8;
+                            int by0 = row_sy(ty > 2 ? ty - 2 : 0) - 12; if (by0 < 0) by0 = 0;
+                            int bx1 = (tx + 2 < 80 ? tx + 2 : 80) * 8;
+                            int by1 = row_sy(ty + 1 < VIS_ROWS ? ty + 1 : VIS_ROWS); if (by1 > HUD_Y) by1 = HUD_Y;
+                            copy_rect_from_base(fb, base_fb, bx0, by0, bx1, by1);
+                            dcache_flush_rect(back_addr, bx0, by0, bx1, by1);
+                            for (int dty = -2; dty <= 0; dty++) {
+                                int ny = ty + dty; if (ny < 0 || ny >= VIS_ROWS) continue;
+                                for (int dtx = -1; dtx <= 1; dtx++) {
+                                    int nx = tx + dtx; if (nx < 0 || nx >= 80) continue;
+                                    tile_dirty_set(active_bank, (unsigned)(ny * 80 + nx));
                                 }
-                            } else {
-                                tile_dirty_set(active_bank, ti);
                             }
-                            g_prof_tile_upd++;
+                        } else {
+                            int rx0 = tx * 8;
+                            int ry0 = y0 - z_lift; if (ry0 < 0) ry0 = 0;
+                            int ry1 = y1;
+                            copy_rect_from_base(fb, base_fb, rx0, ry0, rx0 + 8, ry1);
+                            dcache_flush_rect(back_addr, rx0, ry0, rx0 + 8, ry1);
+                            tile_dirty_set(active_bank, ti);
                         }
+                        g_prof_tile_upd++;
                     }
-                    int sync_dirty = tile_dirty_take(back_bank, ti);
-                    if (sig_changed || sync_dirty || (do_wave_sync && is_water)) {
-                        int rx0 = tx * 8, ry0 = ty * 8;
-                        copy_rect_from_base(fb, base_fb, rx0, ry0, rx0 + 8, ry0 + 8);
-                        dcache_flush_rect(back_addr, rx0, ry0, rx0 + 8, ry0 + 8);
-                    }
+                }
+            }
+            /* Word-skip flush of any pending dirty tiles on back_bank */
+            for (unsigned w = 0; w < TILE_WORDS; w++) {
+                uint32_t bits = g_tile_dirty_bits[back_bank][w];
+                if (!bits) continue;
+                g_tile_dirty_bits[back_bank][w] = 0;
+                for (unsigned b = 0; b < 32u; b++) {
+                    if (!(bits & (1u << b))) continue;
+                    unsigned ti = (w << 5) + b;
+                    if (ti >= 80u * VIS_ROWS) break;
+                    int ty = (int)(ti / 80u);
+                    int tx = (int)(ti % 80u);
+                    int rx0 = tx * 8;
+                    int ry0 = row_sy(ty) - 12; if (ry0 < 0) ry0 = 0;
+                    int ry1 = row_sy(ty + 1); if (ry1 > HUD_Y) ry1 = HUD_Y;
+                    copy_rect_from_base(fb, base_fb, rx0, ry0, rx0 + 8, ry1);
+                    dcache_flush_rect(back_addr, rx0, ry0, rx0 + 8, ry1);
                 }
             }
         }
@@ -1741,37 +1945,35 @@ void vdma_render_world(
             const uint8_t *p = ent_buf + i * 6u;
             uint32_t lo = (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
             int sx = (int)(lo & 0x3ffu) - 16;
-            int sy = (int)((lo >> 10) & 0x1ffu) - 16;
+            int sy_w = (int)((lo >> 10) & 0x1ffu) - 16;
+            int sy = proj_y(sy_w);
             unsigned sp = (lo >> 19) & 0x7fu;
             unsigned tribe = (lo >> 26) & 0x7u;
             int flip = (int)((lo >> 29) & 1u);
             int flash = (int)((lo >> 30) & 1u);
             DirtyRect dr = { 0, 0, 0, 0 };
             int is_actor = (sp <= 15u || sp == 31u || sp == 32u);
-            /* V23: Continuous g_elev vertical grounding + terrain interaction feedback */
+            int is_water_actor = (sp == 14u || sp == 15u || sp == 40u || sp == 41u);
+            /* V24: Unified 2.5D projection (squash=0.68 + lift=elev_to_lift(eh)) */
             int elev_off = 0;
-            int eh = 96;
-            if (is_actor && g_elev_valid) {
+            int eh = 56;
+            if (!is_water_actor && g_elev_valid) {
                 int wpx = cam_x * 8 + sx;
-                int wpy = cam_y * 8 + sy;
+                int wpy = cam_y * 8 + sy_w;
                 eh = elev_sample_px(wpx, wpy);
-                elev_off = (eh - 96) >> 5;
-                if (elev_off < -2) elev_off = -2;
-                if (elev_off > 5) elev_off = 5;
+                elev_off = elev_to_lift(eh);
             }
             int gy_scr = sy - elev_off;
-            /* Grounded ply2d shadow (subtle SE shift matching keyDir) */
+            if (gy_scr < -12 || gy_scr >= HUD_Y + 8) continue;
             draw_contact_shadow(fb, sx + 1, gy_scr, 4, HUD_Y, &dr);
-            // Gentle 1px walking/swimming bobbing on chibi NPCs & animals (merged inside same DirtyRect)
-            int bob = is_actor ? (int)(((tick >> ((sp >= 8u && sp <= 15u) ? 3 : 2)) + i) & 1u) : 0;
+            int bob = (is_actor || is_water_actor) ? (int)(((tick >> ((sp >= 8u && sp <= 15u) ? 3 : 2)) + i) & 1u) : 0;
             blit_sprite_clip(fb, sp, sx, gy_scr - bob, tribe, flip, flash, eclipse, HUD_Y, &dr);
             if (is_actor) {
                 int wtx = cam_x + (sx >> 3);
-                int wty = cam_y + (sy >> 3);
+                int wty = cam_y + (sy_w >> 3);
                 if (wtx >= 0 && wtx < GRID_W && wty >= 0 && wty < GRID_H) {
                     uint8_t tv = terrain[wty * GRID_W + wtx];
                     if (tv == 1u && (((tick + i) & 3u) < 2u)) {
-                        /* Shallow-water splash ripple at feet */
                         int rx = sx + ((i & 1u) ? -3 : 3);
                         int ry = gy_scr;
                         if (rx >= 0 && rx < (int)VDMA_W && ry >= 0 && ry < HUD_Y) {
@@ -1782,7 +1984,6 @@ void vdma_render_world(
                             if (ry + 1 > dr.y1) dr.y1 = (int16_t)(ry + 1);
                         }
                     } else if (eh >= 190 && (((tick + i) & 3u) == 0u)) {
-                        /* Highland/snow dust puff behind heels */
                         int rx = sx + (flip ? 3 : -3);
                         int ry = gy_scr - 1;
                         if (rx >= 0 && rx < (int)VDMA_W && ry >= 0 && ry < HUD_Y) {
@@ -1795,14 +1996,15 @@ void vdma_render_world(
                     }
                 }
             }
-            // V8 Fast 2.5D Y-sort occlusion: re-blit overlapping tall trees/buildings south of entity
+            // V24 Fast 2.5D Y-sort occlusion: re-blit overlapping tall trees/buildings south of entity
             if (dr.x1 > dr.x0 && dr.y1 > dr.y0) {
-                int ety = sy / 8;
-                int etx = sx / 8;
-                for (int oty = ety + 1; oty <= ety + 3 && oty < 43; oty++) {
+                int ety = sy_w >> 3;
+                int etx = sx >> 3;
+                for (int oty = ety + 1; oty <= ety + 4 && oty < VIS_ROWS; oty++) {
                     int owy = cam_y + oty;
                     if (owy < 0 || owy >= GRID_H) continue;
-                    int ooy = oty * 8 + 7;
+                    int y_bot_o = row_sy(oty + 1);
+                    if (y_bot_o > HUD_Y) y_bot_o = HUD_Y;
                     for (int otx = etx - 1; otx <= etx + 1; otx++) {
                         if (otx < 0 || otx >= 80) continue;
                         int owx = cam_x + otx;
@@ -1837,9 +2039,13 @@ void vdma_render_world(
                                 ojy = (int)((th >> 4) % 3u) - 1;
                             }
                         }
-                        if (osid >= 0 && (ooy + ojy) > sy) {
-                            blit_sprite_clip_subrect(fb, (unsigned)osid, otx * 8 + 4 + ojx, ooy + ojy,
-                                                     otr, oflip, eclipse, dr.x0, dr.y0, dr.x1, dr.y1);
+                        if (osid >= 0) {
+                            int oz = (g_elev_valid && terrain[oci] >= 2u && ob != 8u && ob != 11u) ? elev_to_lift(g_elev[oci]) : 0;
+                            int ooy = y_bot_o - 1 - oz + ojy;
+                            if (y_bot_o - 1 + ojy > sy) {
+                                blit_sprite_clip_subrect(fb, (unsigned)osid, otx * 8 + 4 + ojx, ooy,
+                                                         otr, oflip, eclipse, dr.x0, dr.y0, dr.x1, dr.y1);
+                            }
                         }
                     }
                 }
@@ -1874,7 +2080,9 @@ void vdma_render_world(
         for (unsigned i = 0; i < cart_count; i++) {
             const uint8_t *cp = cart_buf + i * 6u;
             int sx = (int)(cp[0] | ((unsigned)cp[1] << 8)) - 16;
-            int sy = (int)(cp[2] | ((unsigned)cp[3] << 8)) - 16;
+            int sy_w = (int)(cp[2] | ((unsigned)cp[3] << 8)) - 16;
+            int dz = g_elev_valid ? elev_to_lift(elev_sample_px(cam_x * 8 + sx, cam_y * 8 + sy_w)) : 0;
+            int sy = proj_y(sy_w) - dz;
             unsigned tribe = cp[4] & 7u;
             unsigned ctype = cp[5] & 3u;
             DirtyRect dr = { 0, 0, 0, 0 };
@@ -1891,11 +2099,14 @@ void vdma_render_world(
         for (unsigned i = 0; i < bub_count; i++) {
             const uint8_t *bp = bub_buf + i * 6u;
             int sx = (int)(bp[0] | ((unsigned)bp[1] << 8)) - 16;
-            int sy = (int)(bp[2] | ((unsigned)bp[3] << 8)) - 16;
+            int sy_w = (int)(bp[2] | ((unsigned)bp[3] << 8)) - 16;
+            int sy = sy_w;
             unsigned kind = bp[4] & 0x0fu;
             unsigned tribe = (bp[4] >> 4) & 0x07u;
             unsigned age = bp[5];
             if (!is_global) {
+                int dz = g_elev_valid ? elev_to_lift(elev_sample_px(cam_x * 8 + sx, cam_y * 8 + sy_w)) : 0;
+                sy = proj_y(sy_w) - dz;
                 DirtyRect dr = { 0, 0, 0, 0 };
                 draw_event_bubble_oam(fb, sx, sy, kind, tribe, age, HUD_Y, &dr);
                 if (dr.x1 > dr.x0 && dr.y1 > dr.y0) {
@@ -1929,7 +2140,9 @@ void vdma_render_world(
         for (unsigned i = 0; i < kite_count && new_cnt < MAX_RECTS; i++) {
             const uint8_t *kp = kite_buf + i * 6u;
             int sx = (int)(kp[0] | ((unsigned)kp[1] << 8)) - 16;
-            int sy = (int)(kp[2] | ((unsigned)kp[3] << 8)) - 16;
+            int sy_w = (int)(kp[2] | ((unsigned)kp[3] << 8)) - 16;
+            int dz = g_elev_valid ? elev_to_lift(elev_sample_px(cam_x * 8 + sx, cam_y * 8 + sy_w)) : 0;
+            int sy = proj_y(sy_w) - dz;
             unsigned tribe = kp[4] & 7u;
             unsigned phase = kp[5];
             int sway = (int)(((phase + tick) >> 2) & 3u) - 1;
@@ -1968,23 +2181,25 @@ void vdma_render_world(
         }
     }
 
-    // 3e. V21 Lightweight traveling wind-wave grass blades ("风吹草动", bounded DirtyRects!)
+    // 3e. V24 Lightweight traveling wind-wave grass blades (2.5D projected, lean rect budget for 20+ FPS)
     if (!is_global && g_vdma_era != 4u) {
         uint16_t tip_sun = pal[14];
         uint16_t tip_mid = pal[11];
         uint16_t blade_root = pal[12];
-        for (int ty = 1; ty < 42 && new_cnt < MAX_RECTS - 96; ty += 4) {
+        for (int ty = 1; ty < VIS_ROWS - 1 && new_cnt < MAX_RECTS - 96; ty += 6) {
             int wy = cam_y + ty;
             if (wy <= 0 || wy >= GRID_H - 1) continue;
-            for (int tx = (ty & 1) ? 2 : 1; tx < 79 && new_cnt < MAX_RECTS - 96; tx += 5) {
+            int base_y = row_sy(ty);
+            for (int tx = (ty & 1) ? 2 : 1; tx < 79 && new_cnt < MAX_RECTS - 96; tx += 6) {
                 int wx = cam_x + tx;
                 if (wx <= 0 || wx >= GRID_W - 1) continue;
                 unsigned ci = (unsigned)(wy * GRID_W + wx);
                 if (terrain[ci] != 3u || bldg[ci] != 0u || res[ci] != 0u) continue;
                 unsigned gh = hash2d(wx * 3 + 7, wy * 5 + 11);
                 if ((gh & 1u) != 0u) continue;
+                int dz = g_elev_valid ? elev_to_lift(g_elev[ci]) : 0;
                 int px = tx * 8 + 2 + (int)((gh >> 2) & 3u);
-                int py = ty * 8 + 4 + (int)((gh >> 5) & 3u);
+                int py = base_y + 3 + (int)((gh >> 5) & 1u) - dz;
                 if (px < 2 || px + 3 >= (int)VDMA_W || py < 3 || py + 1 >= HUD_Y) continue;
                 int wph = (wx * 3 + wy * 2 - (int)(tick >> 1)) & 15;
                 int lean = (wph < 4) ? 1 : ((wph >= 8 && wph < 12) ? -1 : 0);
@@ -2003,16 +2218,17 @@ void vdma_render_world(
         }
     }
 
-    // 3f. V22 Dynamic Living Ocean & Coastline Foam (bounded DirtyRects, zero BASE_FB sweep!)
+    // 3f. V24 Dynamic Living Ocean & Coastline Foam (2.5D projected, lean rect budget)
     if (!is_global) {
         uint16_t crest_hi = pal[4];
         uint16_t crest_mid = lerp565(pal[3], pal[4], 9);
         uint16_t shal_glint = pack565(13, 48, 28);
         int wave_shift = (int)((tick >> 1) & 7u);
-        for (int ty = 1; ty < 42 && new_cnt < MAX_RECTS - 24; ty += 2) {
+        for (int ty = 1; ty < VIS_ROWS - 1 && new_cnt < MAX_RECTS - 24; ty += 4) {
             int wy = cam_y + ty;
             if (wy <= 0 || wy >= GRID_H - 1) continue;
-            for (int tx = ((ty >> 1) & 1) ? 2 : 1; tx < 79 && new_cnt < MAX_RECTS - 24; tx += 3) {
+            int base_y = row_sy(ty);
+            for (int tx = ((ty >> 2) & 1) ? 2 : 1; tx < 79 && new_cnt < MAX_RECTS - 24; tx += 5) {
                 int wx = cam_x + tx;
                 if (wx <= 0 || wx >= GRID_W - 1) continue;
                 unsigned ci = (unsigned)(wy * GRID_W + wx);
@@ -2033,7 +2249,7 @@ void vdma_render_world(
                 unsigned wh = hash2d(wx * 5 + 13, wy * 3 + 7);
                 if (!adj_land && (wh & 3u) != 0u) continue;
                 int px = tx * 8 + ((int)(wh & 3u)) + (adj_land ? 1 : wave_shift - 2);
-                int py = ty * 8 + 2 + (int)((wh >> 3) & 3u);
+                int py = base_y + 1 + (int)((wh >> 3) & 1u);
                 if (px < 1 || px + 5 >= (int)VDMA_W || py < 1 || py + 2 >= HUD_Y) continue;
                 if (adj_land) {
                     /* Soft breathing shoreline lapping foam arc */
@@ -2064,7 +2280,9 @@ void vdma_render_world(
         const uint8_t *p = part_buf + i * 3u;
         uint32_t pw = (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16);
         int px = (int)(pw & 0x3ffu);
-        int py = (int)((pw >> 10) & 0x1ffu);
+        int py_w = (int)((pw >> 10) & 0x1ffu);
+        int dz = (!is_global && g_elev_valid) ? elev_to_lift(elev_sample_px(cam_x * 8 + px, cam_y * 8 + py_w)) : 0;
+        int py = is_global ? py_w : (proj_y(py_w) - dz);
         unsigned col = (pw >> 19) & 0x1fu;
         uint16_t rgb = pal[col];
         if (px >= 0 && px < (int)VDMA_W && py >= 0 && py < HUD_Y) {
@@ -2128,7 +2346,7 @@ void vdma_render_world(
             int lzx = (int)(l_zone % 8u) * 20;
             int lzy = (int)(l_zone / 8u) * 18;
             int bx = (lzx + 10 - cam_x) * 8;
-            int by = (lzy + 2 - cam_y) * 8;
+            int by = proj_y((lzy + 2 - cam_y) * 8);
             if (bx >= 2 && bx < (int)VDMA_W - 2 && by >= 0 && by < HUD_Y - 24) {
                 uint16_t bolt = brighten565_soft(g_pal565[4]);
                 for (int s = 0; s < 22; s += 2) {
