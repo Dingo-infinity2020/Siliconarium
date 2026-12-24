@@ -425,43 +425,48 @@ const ANIMAL_SPRITES = {
   ], ANIMAL_LEGEND),
 };
 
-// V7 High-readability 12x10 Twin-Sail Merchant Galleons (replace boat0/1 at 40,41)
+// V16 High-readability ply2d 14x11 Twin-Sail Galleons (clean white hull, blue portholes, warm oak deck)
 const SHIP_LEGEND = {
   'K': 0,    // 1px dark ink outline
-  'W': 124,  // warm oak hull plank
-  'w': 121,  // shaded lower hull
-  'S': 142,  // bright ivory billowing sail
-  's': 138,  // warm sail fold shadow
-  'D': 0xf0, // tribe primary dye pennant
-  'b': 0xf2, // tribe highlight pennant
+  'H': 143,  // clean sunlit white hull
+  'h': 138,  // cool shaded lower hull
+  'B': 166,  // blue porthole window
+  'W': 125,  // warm oak wood deck rail
+  'w': 121,  // shaded deck timber
+  'S': 143,  // bright ivory billowing sail
+  's': 139,  // warm sail fold shadow
+  'D': 0xf2, // tribe primary dye pennant
+  'b': 0xf3, // tribe highlight pennant
   'C': 174,  // bow seafoam splash
   'M': 120,  // dark mast
 };
 
 const SHIP_SPRITES = {
-  40: parseSpriteAscii([ // galleon0 (12x10 twin-sail ocean ship)
-    '...KbbK.....',
-    '...KDDM..K..',
-    '..KSSSMKSSK.',
-    '..KsssMKssK.',
-    '.KSSSSMKSSK.',
-    '..KKKKMKKK..',
-    'KWWWWWWWWWWK',
-    'KwwwwwwwwwwK',
-    '.KKKwwwwKKK.',
-    '..C..CC..C..',
+  40: parseSpriteAscii([ // galleon0 (14x11 twin-sail ocean ship)
+    '....KbbK......',
+    '....KDDM..K...',
+    '...KSSSMKSSK..',
+    '..KSSssMKsSK..',
+    '..KSSSSMKSSK..',
+    '..KssSSMKSSK..',
+    '.KKKWWWWWWKKK.',
+    'KHHHHHHHHHHHHK',
+    'KHhBHHBHHBHHhK',
+    '.KKhhhhhhhhKK.',
+    '..C..CCC..CC..',
   ], SHIP_LEGEND),
-  41: parseSpriteAscii([ // galleon1 (12x10 gentle sail swell)
-    '....KbbK....',
-    '...KDDM..K..',
-    '..KSSSMKSSK.',
-    '..KSSsMKsSK.',
-    '.KSSSSMKSSK.',
-    '..KKKKMKKK..',
-    'KWWWWWWWWWWK',
-    'KwwwwwwwwwwK',
-    '.KKKwwwwKKK.',
-    '.C..C..C..C.',
+  41: parseSpriteAscii([ // galleon1 (14x11 gentle sail swell)
+    '.....KbbK.....',
+    '....KDDM..K...',
+    '...KSSSMKSSK..',
+    '..KSSSSMKsSK..',
+    '..KssSSMKSSK..',
+    '..KSSSSMKSSK..',
+    '.KKKWWWWWWKKK.',
+    'KHHHHHHHHHHHHK',
+    'KHhBHHBHHBHHhK',
+    '.KKhhhhhhhhKK.',
+    '.C..CC..CC..C.',
   ], SHIP_LEGEND),
 };
 
@@ -580,6 +585,196 @@ function buildCastleSprite33() {
 }
 const CASTLE_SPRITE_33 = buildCastleSprite33();
 
+/* V16 Hand-crafted ply2d Architecture (1px ink outline, 3-plane lit terracotta roofs,
+ * warm plaster walls, glowing amber windows, stone AO & tribe dye pennants). */
+const PLY_ARCH_LEGEND = {
+  '.': 0xff,
+  'k': 0,    // crisp 1px charcoal ink outline
+  'R': 135,  // sunlit terracotta roof (NW)
+  'r': 132,  // mid terracotta tile
+  't': 129,  // cool shadowed terracotta (SE)
+  'I': 142,  // sunlit warm plaster ivory wall
+  'i': 138,  // shaded plaster wall
+  'S': 117,  // sunlit stone foundation / tower
+  's': 114,  // shaded stone / AO
+  'W': 125,  // warm oak beam / door
+  'w': 121,  // dark timber
+  'G': 150,  // glowing warm amber window
+  'g': 146,  // dimmer warm lantern edge
+  'F': 0xf2, // tribe primary dye
+  'f': 0xf1, // tribe shaded dye
+  'B': 0xf3, // tribe highlight dye
+  'C': 174,  // beacon glass gleam
+};
+
+function buildAsciiSprite(rows, legend) {
+  const h = rows.length;
+  const w = rows[0].length;
+  const pixels = new Array(w * h).fill(0xff);
+  for (let y = 0; y < h; y++) {
+    const row = rows[y] || "";
+    for (let x = 0; x < w; x++) {
+      const ch = row[x] || ".";
+      pixels[y * w + x] = (ch in legend) ? legend[ch] : 0xff;
+    }
+  }
+  return { w, h, pixels };
+}
+
+const PLY2D_BUILDINGS = {
+  25: buildAsciiSprite([ // Small cottage (14x14)
+    '......kk......',
+    '....kkRRkk....',
+    '...kRRRRrrk...',
+    '..kRRRRrrttk..',
+    '.kRRRRrrttttk.',
+    'kRRrrttttttttk',
+    '.kIIIIIIIIiik.',
+    '.kIIGgIIkWwik.',
+    '.kIIGgIIkWwik.',
+    '.kIIIIIIkWwik.',
+    '.kIIIIIIkWwik.',
+    '.kssssSSssssk.',
+    '..kkkkkkkkkk..',
+    '..............',
+  ], PLY_ARCH_LEGEND),
+  26: buildAsciiSprite([ // Wooden Villa frame 0 (16x16)
+    '.........kWk....',
+    '......kkkRRtk...',
+    '....kkRRRRrrtk..',
+    '..kkRRRRRRrrttk.',
+    '.kRRRRRRRRrrtttk',
+    'kRRRRrrttttttttk',
+    '.kIIIIIIIIIIiik.',
+    '.kIIGgIIIGgIiik.',
+    '.kIIGgIIIGgIiik.',
+    '.kIwwwwwwwwwiik.',
+    '.kIIkWWkIIGgiik.',
+    '.kIIkWwkIIGgiik.',
+    '.kIIkWwkIIIIiik.',
+    '.kssssssssssssk.',
+    '..kkkkkkkkkkkk..',
+    '................',
+  ], PLY_ARCH_LEGEND),
+  27: buildAsciiSprite([ // Wooden Villa frame 1 (16x16, gentle chimney puff)
+    '.........kCk....',
+    '......kkkRRtk...',
+    '....kkRRRRrrtk..',
+    '..kkRRRRRRrrttk.',
+    '.kRRRRRRRRrrtttk',
+    'kRRRRrrttttttttk',
+    '.kIIIIIIIIIIiik.',
+    '.kIIGgIIIGgIiik.',
+    '.kIIgGIIIGgIiik.',
+    '.kIwwwwwwwwwiik.',
+    '.kIIkWWkIIGgiik.',
+    '.kIIkWwkIIGgiik.',
+    '.kIIkWwkIIIIiik.',
+    '.kssssssssssssk.',
+    '..kkkkkkkkkkkk..',
+    '................',
+  ], PLY_ARCH_LEGEND),
+  28: buildAsciiSprite([ // Lighthouse / Watchtower (14x18)
+    '......kk......',
+    '.....kRRk.....',
+    '....kRRrrk....',
+    '...kRRrrttk...',
+    '...kCCCCCCk...',
+    '...kCGGGgCk...',
+    '...kCGGGgCk...',
+    '...kssssssk...',
+    '....kIIIIk....',
+    '....kRRrrk....',
+    '....kIIIIk....',
+    '....kIIGik....',
+    '....kRRrrk....',
+    '....kIIIIk....',
+    '...kSSkWSSk...',
+    '...kSSkWSSk...',
+    '...kssssssk...',
+    '....kkkkkk....',
+  ], PLY_ARCH_LEGEND),
+  29: buildAsciiSprite([ // Grand Town Hall (20x20)
+    '.........PkBFF......',
+    '.........PkBf.......',
+    '........kRRRRk......',
+    '......kkRRRRrrkk....',
+    '....kkRRRRRRRRrrkk..',
+    '..kkRRRRRRRRRRrrttkk',
+    '.kRRRRRRRRrrrrtttttk',
+    'kRRRRrrttttttttttttk',
+    '.kIIIIIIIIIIIIIIiik.',
+    '.kIIGgIIGgIIGgIIiik.',
+    '.kIIGgIIGgIIGgIIiik.',
+    '.kIwwwwwwwwwwwwwiik.',
+    '.kIIIkSSSSSSkIIIiik.',
+    '.kIGIkSwwwwSkIGIiik.',
+    '.kIGIkSwkkwSkIGIiik.',
+    '.kIIIkSwkkwSkIIIiik.',
+    '.kSSSkSwkkwSkSSsssk.',
+    '.kssssssssssssssssk.',
+    '..kkkkkkkkkkkkkkkk..',
+    '....................',
+  ], PLY_ARCH_LEGEND),
+};
+
+/* V16 Hand-crafted crisp ply2d Oak (20) & Pine (21) with 1px ink outline & layered canopies */
+const PLY_TREE_LEGEND = {
+  '.': 0xff,
+  'k': 0,    // 1px charcoal outline
+  'L': 103,  // sunlit emerald crown highlight (NW)
+  'l': 101,  // bright mid green
+  'G': 99,   // core forest green
+  'g': 97,   // shaded lower canopy
+  'D': 96,   // deep cool foliage shadow (SE)
+  'W': 124,  // warm trunk highlight
+  'w': 121,  // shaded trunk
+};
+const PLY2D_TREES = {
+  20: buildAsciiSprite([ // Crisp ply2d Oak (14x18)
+    '.....kkkk.....',
+    '...kkLLLLkk...',
+    '..kLLLLlllGk..',
+    '.kLLLLllGGGGk.',
+    '.kLLlllGGGGgk.',
+    'kLLllGGGGggDDk',
+    'kLllGGGGgggDDk',
+    'kllGGGGgggDDDk',
+    'klGGGGgggDDDDk',
+    '.kGGGGgggDDDk.',
+    '.kgggDDDDDDDk.',
+    '..kkkDDDDkkk..',
+    '.....kWwk.....',
+    '.....kWwk.....',
+    '.....kWwk.....',
+    '....kWWwwk....',
+    '....kkkkkk....',
+    '..............',
+  ], PLY_TREE_LEGEND),
+  21: buildAsciiSprite([ // Crisp ply2d Layered Pine (13x20)
+    '......k......',
+    '.....kLk.....',
+    '....kLLGk....',
+    '....kLlGk....',
+    '...kLLgGDk...',
+    '..kLLLLggDk..',
+    '..kklGGgDkk..',
+    '...kLLGGDk...',
+    '..kLLllgGDk..',
+    '.kLLLggGGDDk.',
+    '.kklGGGGDDkk.',
+    '..kLLlGGDDk..',
+    '.kLLlGGGgDDk.',
+    'kLLlGGggDDDDk',
+    '.kkGGGGDDDkk.',
+    '.....kWwk....',
+    '.....kWwk....',
+    '.....kWwk....',
+    '....kWWwwk...',
+    '....kkkkkk...',
+  ], PLY_TREE_LEGEND),
+};
+
 // Repack all sprites with V4 hierarchy updates
 const finalSpritePixels = [];
 for (const s of spriteMeta) {
@@ -601,6 +796,14 @@ for (const s of spriteMeta) {
   } else if (s.index === 33) {
     w = CASTLE_SPRITE_33.w; h = CASTLE_SPRITE_33.h; ax = Math.floor(w / 2); ay = h - 2;
     pix = CASTLE_SPRITE_33.pixels.slice();
+  } else if (s.index in PLY2D_BUILDINGS) {
+    const pb = PLY2D_BUILDINGS[s.index];
+    w = pb.w; h = pb.h; ax = Math.floor(w / 2); ay = h - 2;
+    pix = pb.pixels.slice();
+  } else if (s.index in PLY2D_TREES) {
+    const pt = PLY2D_TREES[s.index];
+    w = pt.w; h = pt.h; ax = Math.floor(w / 2); ay = h - 1;
+    pix = pt.pixels.slice();
   } else if (s.index in TREE_RESIZE) {
     const [dw, dh] = TREE_RESIZE[s.index];
     pix = downsampleSprite(pix, w, h, dw, dh, true);

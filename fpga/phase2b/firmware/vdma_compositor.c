@@ -70,6 +70,7 @@ static int g_bank_dirty_full[2] = { 1, 1 };
 static uint8_t g_water_band_dirty[2] = { 0, 0 }; // 8 row-bands bitmask (synced to both banks)
 static uint32_t g_tile_dirty_bits[2][108];       // 80*43 = 3440 tiles -> 108 words per bank
 static unsigned g_base_weather_hash = 0;
+static unsigned g_last_full_tick = 0;
 static DirtyRect g_prev_rects[2][MAX_RECTS];
 static unsigned  g_prev_rect_cnt[2] = { 0, 0 };
 static uint16_t  g_tile_sig[80 * 45];
@@ -1168,8 +1169,8 @@ static void rebuild_base_layer(
                     sid = tree_sprite_id(species[ci], amt[ci]);
                     unsigned th = hash2d(wx + 3, wy + 13);
                     flip = (int)(th & 1u);
-                    jx = (int)((th >> 1) % 5u) - 2; // organic ±2px horizontal jitter
-                    jy = (int)((th >> 4) % 3u) - 1; // subtle ±1px vertical stagger
+                    jx = (int)((th >> 1) % 3u) - 1; // V16: unified ±1px jitter across full/inc/Y-sort
+                    jy = (int)((th >> 4) % 3u) - 1;
                 }
             } else if (r == 2u) {
                 sid = (amt[ci] > 0u) ? 16 : 17;
@@ -1184,11 +1185,7 @@ static void rebuild_base_layer(
                     int sw = (sid == 33) ? 14 : ((r == 5u) ? 12 : ((b == 6u || b == 12u || b == 13u || b == 16u) ? 10 : ((b != 0u) ? 7 : ((r == 1u && amt[ci] >= 10u) ? 7 : 5))));
                     draw_contact_shadow(fb, tx * 8 + 4 + jx, oy + jy, sw, HUD_Y, 0);
                 }
-                blit_sprite_clip_sway(fb, (unsigned)sid, tx * 8 + 4 + jx, oy + jy, tribe, flip, eclipse, HUD_Y,
-                                      (r == 1u && b == 0u) ? (
-                                          (zone_weather_at(weather, wx, wy) == 3u) ? (((wphase + (unsigned)wx) & 2u) ? 2 : -2) :
-                                          ((zone_weather_at(weather, wx, wy) == 2u || zone_weather_at(weather, wx, wy) == 1u) ? (((wphase + (unsigned)wx) & 2u) ? 1 : -1) : 0)
-                                      ) : 0);
+                blit_sprite_clip(fb, (unsigned)sid, tx * 8 + 4 + jx, oy + jy, tribe, flip, 0, eclipse, HUD_Y, 0);
             }
         }
     }
@@ -1536,8 +1533,9 @@ void vdma_render_world(
 
     if (g_vdma_frames == 0u) g_vdma_vsync_start = (st >> 16) & 0xffffu;
 
+    int wx_changed = (whash != g_base_weather_hash) && ((tick - g_last_full_tick) >= 48u);
     int need_rebuild = !g_base_valid || (view_mode != g_base_view) || (eclipse != g_base_eclipse) ||
-                       (tod != g_base_tod) || (whash != g_base_weather_hash) ||
+                       (tod != g_base_tod) || wx_changed ||
                        (!is_global && ((cam_x != g_base_cam_x) || (cam_y != g_base_cam_y) || (tree_stage != g_base_tree_stage)));
     int water_step = (g_base_valid && wstep != g_base_wstep);
     if (need_rebuild) {
@@ -1550,6 +1548,7 @@ void vdma_render_world(
         g_base_tod = tod;
         g_base_weather_hash = whash;
         g_base_wstep = wstep;
+        g_last_full_tick = tick;
         g_water_band_dirty[0] = 0;
         g_water_band_dirty[1] = 0;
         tile_dirty_clear_bank(0);
@@ -1626,12 +1625,25 @@ void vdma_render_world(
                     int rv = res[ci];
                     int moat_castle_locked = 0;
                     if (is_water && do_wave_gen && !sig_changed) {
-                        /* V15 FIX: Never let 1/8-band water sweep overwrite a 32x30 Royal Castle footprint on BASE_FB! */
-                        for (int cdy = -2; cdy <= 2 && !moat_castle_locked; cdy++) {
-                            int cy2 = wy + cdy; if (cy2 < 0 || cy2 >= GRID_H) continue;
-                            for (int cdx = -2; cdx <= 2; cdx++) {
-                                int cx2 = wx + cdx; if (cx2 < 0 || cx2 >= GRID_W) continue;
-                                if (bldg[cy2 * GRID_W + cx2] == 10u) { moat_castle_locked = 1; break; }
+                        /* V16 FIX: Lock moat tiles & water under/adjacent to tall sprites so wave sweep never bites chunks out of roofs/canopies/castles! */
+                        if (bv == 8u) {
+                            moat_castle_locked = 1;
+                        } else {
+                            for (int cdy = -2; cdy <= 2 && !moat_castle_locked; cdy++) {
+                                int cy2 = wy + cdy; if (cy2 < 0 || cy2 >= GRID_H) continue;
+                                for (int cdx = -2; cdx <= 2; cdx++) {
+                                    int cx2 = wx + cdx; if (cx2 < 0 || cx2 >= GRID_W) continue;
+                                    unsigned nci = (unsigned)(cy2 * GRID_W + cx2);
+                                    uint8_t nb = bldg[nci];
+                                    if (nb == 10u || res[nci] == 5u) { moat_castle_locked = 1; break; }
+                                    if (cdy >= 0 && cdy <= 2 && cdx >= -1 && cdx <= 1) {
+                                        if ((nb != 0u && nb != 1u && nb != 4u && nb != 8u && nb != 11u) ||
+                                            (res[nci] == 1u && amt[nci] > 0u)) {
+                                            moat_castle_locked = 1;
+                                            break;
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1647,11 +1659,21 @@ void vdma_render_world(
                         unsigned tr = owner[ci];
                         if (bv != 0u) sid = building_sprite_id(bv, frame);
                         else if (rv == 1 && amt[ci] > 0) {
-                            sid = tree_sprite_id(species[ci], amt[ci]);
-                            unsigned th = hash2d(wx + 3, wy + 13);
-                            flip = (int)(th & 1u);
-                            jx = (int)((th >> 1) % 3u) - 1;
-                            jy = (int)((th >> 4) % 3u) - 1;
+                            int near_c = 0;
+                            for (int cdy = -2; cdy <= 0 && !near_c; cdy++) {
+                                int cy2 = wy + cdy; if (cy2 < 0 || cy2 >= GRID_H) continue;
+                                for (int cdx = -2; cdx <= 2; cdx++) {
+                                    int cx2 = wx + cdx; if (cx2 < 0 || cx2 >= GRID_W) continue;
+                                    if (bldg[cy2 * GRID_W + cx2] == 10u) { near_c = 1; break; }
+                                }
+                            }
+                            if (!near_c) {
+                                sid = tree_sprite_id(species[ci], amt[ci]);
+                                unsigned th = hash2d(wx + 3, wy + 13);
+                                flip = (int)(th & 1u);
+                                jx = (int)((th >> 1) % 3u) - 1;
+                                jy = (int)((th >> 4) % 3u) - 1;
+                            }
                         }
                         else if (rv == 2) sid = amt[ci] > 0 ? 16 : 17;
                         else if (rv == 3 && amt[ci] > 0) sid = tv == 5 ? 22 : 23;
@@ -1664,10 +1686,21 @@ void vdma_render_world(
                             blit_sprite_clip((uint16_t *)BASE_FB, (unsigned)sid, tx * 8 + 4 + jx, ty * 8 + 7 + jy, tr, flip, 0, eclipse, HUD_Y, 0);
                         }
                         if (sig_changed) {
-                            if (sid == 33 || (bv != 0u && bv != 1u && bv != 4u && bv != 8u && bv != 11u) || rv == 5) {
-                                /* Multi-tile building upgraded/placed: sync full footprint on both banks so it is never cropped to 8x8 */
+                            if (sid == 33 || rv == 5) {
+                                /* Rare Royal Castle or World Tree stage change: sync full frame cleanly on both banks */
                                 g_bank_dirty_full[0] = 1;
                                 g_bank_dirty_full[1] = 1;
+                            } else if (bv != 0u && bv != 1u && bv != 4u && bv != 8u && bv != 11u) {
+                                /* V16 FIX: Dirty exact 3x3 building footprint on BOTH banks instead of full-frame 437KB stall */
+                                for (int dty = -2; dty <= 0; dty++) {
+                                    int ny = ty + dty; if (ny < 0 || ny >= 43) continue;
+                                    for (int dtx = -1; dtx <= 1; dtx++) {
+                                        int nx = tx + dtx; if (nx < 0 || nx >= 80) continue;
+                                        unsigned nti = (unsigned)(ny * 80 + nx);
+                                        tile_dirty_set(0, nti);
+                                        tile_dirty_set(1, nti);
+                                    }
+                                }
                             } else {
                                 tile_dirty_set(active_bank, ti);
                             }
@@ -1744,7 +1777,7 @@ void vdma_render_world(
                                 osid = tree_sprite_id(species[oci], amt[oci]);
                                 unsigned th = hash2d(owx + 3, owy + 13);
                                 oflip = (int)(th & 1u);
-                                ojx = (int)((th >> 1) % 5u) - 2;
+                                ojx = (int)((th >> 1) % 3u) - 1;
                                 ojy = (int)((th >> 4) % 3u) - 1;
                             }
                         }
