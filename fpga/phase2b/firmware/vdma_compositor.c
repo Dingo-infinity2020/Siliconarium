@@ -375,6 +375,37 @@ static void blit_sprite_clip(uint16_t *fb, unsigned sprite_id, int ox, int oy,
     }
 }
 
+static void blit_sprite_clip_sway(uint16_t *fb, unsigned sprite_id, int ox, int oy,
+                                  unsigned tribe, int flip, int eclipse, int max_y, int sway_px) {
+    if (sprite_id >= 66u) return;
+    if (sway_px == 0) {
+        blit_sprite_clip(fb, sprite_id, ox, oy, tribe, flip, 0, eclipse, max_y, 0);
+        return;
+    }
+    const SpriteDesc *s = &g_sdesc[sprite_id];
+    int sw = s->w, sh = s->h;
+    int x0 = ox - s->anchor_x;
+    int y0 = oy - s->anchor_y;
+    int half = sh / 2;
+    const uint8_t *src_base = g_spix + s->offset;
+    for (int sy = 0; sy < sh; sy++) {
+        int py = y0 + sy;
+        if (py < 0 || py >= max_y) continue;
+        /* Pin roots/trunk steady; shear upper canopy gently by wind */
+        int shift = (sy < half) ? ((sy < (half >> 1)) ? sway_px : (sway_px > 0 ? 1 : -1)) : 0;
+        const uint8_t *row_src = src_base + sy * sw;
+        uint16_t *row_dst = fb + py * (int)VDMA_W;
+        for (int sx_i = 0; sx_i < sw; sx_i++) {
+            int px = x0 + sx_i + shift;
+            if (px < 0 || px >= (int)VDMA_W) continue;
+            int sx = flip ? (sw - 1 - sx_i) : sx_i;
+            uint8_t c = row_src[sx];
+            if (c == 0xffu) continue;
+            row_dst[px] = resolve_px(c, tribe, eclipse);
+        }
+    }
+}
+
 static inline unsigned hash2d(int x, int y) {
     uint32_t h = (uint32_t)(x * 374761393u + y * 668265263u);
     h = (h ^ (h >> 13)) * 1274126177u;
@@ -999,23 +1030,48 @@ static void draw_terrain_cell_to_base(uint16_t *fb, uint32_t *fb32, const uint16
                     }
                 }
             }
-            // 1px soft contour line where adjacent tile crosses an elevation band
+            // V13 Miniature Diorama 3D Relief: cliff skirts (S/E drop) + sunlit NW ridges + contour lines
             uint16_t contour = pal[112];
-            if (wy > 0 && elev_band(e_n) != b_c) {
+            uint16_t cliff_d = pack565(9, 14, 9);
+            uint16_t cliff_m = pal[125];
+            uint16_t ridge_h = pack565(28, 52, 20);
+            if (wy > 0 && elev_band(e_n) < b_c) {
+                uint16_t *top = fb + base_row * (int)VDMA_W + bx;
+                for (int c = 0; c < 8; c++) top[c] = blend565_50(top[c], ridge_h);
+            } else if (wy > 0 && elev_band(e_n) != b_c) {
                 uint16_t *top = fb + base_row * (int)VDMA_W + bx;
                 for (int c = 0; c < 8; c++) top[c] = blend565_50(top[c], contour);
             }
-            if (wy + 1 < GRID_H && elev_band(e_s) != b_c && max_r == 8) {
+            if (wy + 1 < GRID_H && elev_band(e_s) < b_c && max_r == 8) {
+                uint16_t *lip = fb + (base_row + 6) * (int)VDMA_W + bx;
+                uint16_t *bot = fb + (base_row + 7) * (int)VDMA_W + bx;
+                for (int c = 0; c < 8; c++) {
+                    lip[c] = blend565_50(lip[c], cliff_m);
+                    bot[c] = blend565_50(bot[c], cliff_d);
+                }
+            } else if (wy + 1 < GRID_H && elev_band(e_s) != b_c && max_r == 8) {
                 uint16_t *bot = fb + (base_row + 7) * (int)VDMA_W + bx;
                 for (int c = 0; c < 8; c++) bot[c] = blend565_50(bot[c], contour);
             }
-            if (wx > 0 && elev_band(e_w) != b_c) {
+            if (wx > 0 && elev_band(e_w) < b_c) {
+                for (int r = 0; r < max_r; r++) {
+                    uint16_t *px = fb + (base_row + r) * (int)VDMA_W + bx;
+                    *px = blend565_50(*px, ridge_h);
+                }
+            } else if (wx > 0 && elev_band(e_w) != b_c) {
                 for (int r = 0; r < max_r; r++) {
                     uint16_t *px = fb + (base_row + r) * (int)VDMA_W + bx;
                     *px = blend565_50(*px, contour);
                 }
             }
-            if (wx + 1 < GRID_W && elev_band(e_e) != b_c) {
+            if (wx + 1 < GRID_W && elev_band(e_e) < b_c) {
+                for (int r = 0; r < max_r; r++) {
+                    uint16_t *p1 = fb + (base_row + r) * (int)VDMA_W + bx + 6;
+                    uint16_t *p2 = fb + (base_row + r) * (int)VDMA_W + bx + 7;
+                    *p1 = blend565_50(*p1, cliff_m);
+                    *p2 = blend565_50(*p2, cliff_d);
+                }
+            } else if (wx + 1 < GRID_W && elev_band(e_e) != b_c) {
                 for (int r = 0; r < max_r; r++) {
                     uint16_t *px = fb + (base_row + r) * (int)VDMA_W + bx + 7;
                     *px = blend565_50(*px, contour);
@@ -1128,7 +1184,11 @@ static void rebuild_base_layer(
                     int sw = (sid == 33) ? 14 : ((r == 5u) ? 12 : ((b == 6u || b == 12u || b == 13u || b == 16u) ? 10 : ((b != 0u) ? 7 : ((r == 1u && amt[ci] >= 10u) ? 7 : 5))));
                     draw_contact_shadow(fb, tx * 8 + 4 + jx, oy + jy, sw, HUD_Y, 0);
                 }
-                blit_sprite_clip(fb, (unsigned)sid, tx * 8 + 4 + jx, oy + jy, tribe, flip, 0, eclipse, HUD_Y, 0);
+                blit_sprite_clip_sway(fb, (unsigned)sid, tx * 8 + 4 + jx, oy + jy, tribe, flip, eclipse, HUD_Y,
+                                      (r == 1u && b == 0u) ? (
+                                          (zone_weather_at(weather, wx, wy) == 3u) ? (((wphase + (unsigned)wx) & 2u) ? 2 : -2) :
+                                          ((zone_weather_at(weather, wx, wy) == 2u || zone_weather_at(weather, wx, wy) == 1u) ? (((wphase + (unsigned)wx) & 2u) ? 1 : -1) : 0)
+                                      ) : 0);
             }
         }
     }

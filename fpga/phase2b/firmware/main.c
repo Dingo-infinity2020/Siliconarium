@@ -2119,10 +2119,10 @@ static JSValue update_npcs_c(JSContext *ctx, JSValueConst world, int argc, JSVal
                 live.npc_wood[id] -= (uint8_t)(6 - arch_d);
                 live.building[cell] = BUILDING_TOWER; live.building_hp[cell] = 250;
                 spawn_particle_raw(tx * 8 + 4, ty * 8 + 2, 0, -1, 8, 20);
-            } else if (b == BUILDING_HALL && live.owner[cell] == tribe && live.tribe_counts[BUILDING_HOUSE][tribe] >= 3 &&
+            } else if (b == BUILDING_HALL && live.owner[cell] == tribe && live.tribe_counts[BUILDING_HOUSE][tribe] >= 2 &&
                        live.tribe_counts[BUILDING_CASTLE][tribe] < 2 &&
-                       (live.npc_wood[id] >= 11 - arch_d || (live.npc_wood[id] >= 5 && live.tribe_wood_stock[tribe] >= 6))) {
-                int cost = 11 - arch_d;
+                       (live.npc_wood[id] >= 6 || live.tribe_wood_stock[tribe] >= 4)) {
+                int cost = 6;
                 if (live.npc_wood[id] >= cost) live.npc_wood[id] -= (uint8_t)cost;
                 else { int fs = cost - live.npc_wood[id]; live.npc_wood[id] = 0; live.tribe_wood_stock[tribe] -= fs; if (live.tribe_wood_stock[tribe] < 0) live.tribe_wood_stock[tribe] = 0; }
                 live.building[cell] = BUILDING_CASTLE; live.building_hp[cell] = 255; live.strength[cell] = 255;
@@ -3596,7 +3596,27 @@ static void update_engineering_v7(uint32_t tick, int cam_x, int cam_y, unsigned 
         g_castles_seen = castles;
     }
 
-    // 0b. V12: NO ghost reclaim and NO instant whole-span bridge dump! Both are executed by real NPCs below.
+    // 0b. V12/V13: NO ghost reclaim and NO instant bridge dump! Both are executed by real NPCs below.
+    // V13 subtle ship V-wake & chimney smoke particles (lightweight O(1) periodic)
+    if ((tick & 3u) == 1u) {
+        for (int bid = 0; bid < MAX_BOATS; bid++) {
+            if (!live.boat_alive[bid]) continue;
+            if ((live.boat_vx[bid] != 0 || live.boat_vy[bid] != 0) && ((tick + (unsigned)bid) & 7u) == 0u) {
+                int bx = (live.boat_x[bid] >> 1) - live.boat_vx[bid] * 2;
+                int by = (live.boat_y[bid] >> 1) - live.boat_vy[bid] * 2;
+                spawn_particle_raw(bx, by, 0, 0, 5, 31);
+            }
+        }
+    }
+    if ((tick & 15u) == 3u) {
+        for (int t = 1; t <= MAX_TRIBES; t++) {
+            if (!live.tribe_active[t]) continue;
+            int cx = live.tribe_cap_x[t], cy = live.tribe_cap_y[t];
+            if (cx > 1 && cy > 1) {
+                spawn_particle_raw(cx * 8 + 4, cy * 8 - 6, ((tick >> 4) & 1u) ? 1 : 0, -1, 7, 19);
+            }
+        }
+    }
 
     // 2. Shipyards & Twin-Sail Galleons (SHP): max 3 docks/tribe, min spacing >= 6 tiles
     if ((tick % 30u) == 10u) {
@@ -3944,14 +3964,17 @@ static void update_v9_ai_and_bubbles(uint32_t tick, int cam_x, int cam_y, unsign
                     }
                 }
             }
-            /* V12 Livelier Resource-driven Border Conflict + Combat VFX (low-pop protected: > 4) */
+            /* V13 Livelier Resource-driven Border Conflict (2-tile neighborhood, low-pop protected > 4) */
             if (tr >= 1u && tr <= MAX_TRIBES && live.tribe_pop[tr] > 4) {
                 uint8_t nt = live.territory[ci];
                 if (nt == 0 || nt == tr) {
-                    if (live.territory[ci - 1] >= 1u && live.territory[ci - 1] != tr) nt = live.territory[ci - 1];
-                    else if (live.territory[ci + 1] >= 1u && live.territory[ci + 1] != tr) nt = live.territory[ci + 1];
-                    else if (live.territory[ci - GRID_W] >= 1u && live.territory[ci - GRID_W] != tr) nt = live.territory[ci - GRID_W];
-                    else if (live.territory[ci + GRID_W] >= 1u && live.territory[ci + GRID_W] != tr) nt = live.territory[ci + GRID_W];
+                    static const int WD[8][2] = {{-1,0},{1,0},{0,-1},{0,1},{-2,0},{2,0},{0,-2},{0,2}};
+                    for (int k = 0; k < 8; k++) {
+                        int wx = tx + WD[k][0], wy = ty + WD[k][1];
+                        if (wx < 0 || wx >= GRID_W || wy < 0 || wy >= GRID_H) continue;
+                        uint8_t cand = live.territory[wy * GRID_W + wx];
+                        if (cand >= 1u && cand != tr) { nt = cand; break; }
+                    }
                 }
                 if (nt >= 1u && nt <= MAX_TRIBES && nt != tr && live.tribe_pop[nt] > 4) {
                     if (tick >= g_last_bub_tick[BUB_WAR] + 6u) {
@@ -4049,7 +4072,8 @@ static void update_v9_ai_and_bubbles(uint32_t tick, int cam_x, int cam_y, unsign
     int zx = wx_tx / 20; if (zx > 7) zx = 7;
     int zy = wx_ty / 18; if (zy > 4) zy = 4;
     uint8_t cam_wx = live.weather[zy * 8 + zx];
-    if (cam_wx <= 1u && !g_last_eclipse) {
+    /* V13 Kite Flying REQUIRES WIND: ONLY in BREEZE (1) or light RAIN (2); zero kites in calm CLEAR (0) or STORM (3)! */
+    if ((cam_wx == 1u || cam_wx == 2u) && !g_last_eclipse) {
         int cam_px_x = cam_x * 8, cam_px_y = cam_y * 8;
         int start = (int)((tick >> 4) & 31u);
         for (int s = 0; s < 64 && kvis < MAX_KITES; s++) {
@@ -4076,7 +4100,7 @@ static void update_v9_ai_and_bubbles(uint32_t tick, int cam_x, int cam_y, unsign
 
 int main(void) {
     board_init(); setvbuf(stdout, NULL, _IONBF, 0);
-    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M3_PLY2D_V12\r\n");
+    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M3_PLY2D_V13\r\n");
     JSRuntime *runtime = JS_NewRuntime();
     if (!runtime) { printf("FAULT runtime allocation\r\n"); return 1; }
     JS_SetMemoryLimit(runtime, 96 * 1024 * 1024); JS_SetMaxStackSize(runtime, 512 * 1024);
