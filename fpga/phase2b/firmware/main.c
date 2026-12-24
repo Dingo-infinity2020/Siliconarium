@@ -1044,7 +1044,7 @@ static JSValue update_tile_fires_c(JSContext *ctx, JSValueConst world, int argc,
 static JSValue update_resource_regrowth_c(JSContext *ctx, JSValueConst world, int argc, JSValueConst *argv) {
     (void)argc; (void)argv;
     int32_t eco_load = i32_atom(ctx, world, atoms.ecologicalLoadPct);
-    int samples = eco_load > 110 ? 110 : (eco_load > 95 ? 135 : 160);
+    int samples = eco_load > 110 ? 45 : (eco_load > 95 ? 58 : 70);
     for (int s = 0; s < samples; s++) {
         int x = 1 + (int)lfsr_next_range_raw(GRID_W - 2);
         int y = 1 + (int)lfsr_next_range_raw(GRID_H - 2);
@@ -1093,14 +1093,15 @@ static JSValue update_resource_regrowth_c(JSContext *ctx, JSValueConst world, in
             unsigned nrt = live.resource[ni];
             int tc = (lw == 1 || lw == 2) ? 2 : 3;
             if ((nrt == RESOURCE_TREE || nrt == RESOURCE_WORLD_TREE) && lfsr_next_bits_raw(tc) == 0) {
-                /* V11: Suppress tree regrowth right next to buildings so towns stay open */
+                /* V14: Suppress tree regrowth within 3 tiles of non-road buildings & 1 tile of roads */
                 int near_b = 0;
-                for (int bdy = -1; bdy <= 1 && !near_b; bdy++) {
-                    for (int bdx = -1; bdx <= 1; bdx++) {
-                        int bidx = (y + bdy) * GRID_W + (x + bdx);
-                        if (live.building[bidx] != BUILDING_NONE && live.building[bidx] != BUILDING_ROAD) {
-                            near_b = 1; break;
-                        }
+                for (int bdy = -3; bdy <= 3 && !near_b; bdy++) {
+                    int yy = y + bdy; if (yy < 0 || yy >= GRID_H) continue;
+                    for (int bdx = -3; bdx <= 3; bdx++) {
+                        int xx = x + bdx; if (xx < 0 || xx >= GRID_W) continue;
+                        uint8_t nb = live.building[yy * GRID_W + xx];
+                        if (nb != BUILDING_NONE && nb != BUILDING_ROAD) { near_b = 1; break; }
+                        if (nb == BUILDING_ROAD && bdx >= -1 && bdx <= 1 && bdy >= -1 && bdy <= 1) { near_b = 1; break; }
                     }
                 }
                 if (!near_b) {
@@ -2201,11 +2202,13 @@ static JSValue update_npcs_c(JSContext *ctx, JSValueConst world, int argc, JSVal
                 live.building[cell] = BUILDING_HALL; live.building_hp[cell] = 250;
                 spawn_particle_raw(tx * 8 + 4, ty * 8 + 2, 0, -1, 9, 31);
             } else if (b == BUILDING_NONE && home_scent >= 36 && live.npc_wood[id] >= house_c &&
-                       live.tribe_pop[tribe] + 3 >= live.tribe_housing_cap[tribe] && has_clear_spacing_c(tx, ty)) {
+                       live.tribe_counts[BUILDING_HOUSE][tribe] < (live.tribe_pop[tribe] >> 2) + 2 &&
+                       live.tribe_pop[tribe] + 3 >= live.tribe_housing_cap[tribe] && has_clear_spacing_c(tx, ty) &&
+                       !has_nearby_building_c(tx, ty, BUILDING_HOUSE, 2)) {
                 live.npc_wood[id] -= (uint8_t)house_c;
                 live.resource[cell] = 0; live.building[cell] = BUILDING_HOUSE; live.owner[cell] = (uint8_t)tribe;
                 live.territory[cell] = (uint8_t)tribe; live.strength[cell] = 210; live.building_hp[cell] = 200;
-                clear_trees_around(tx, ty, 1);
+                clear_trees_around(tx, ty, 2);
                 spawn_particle_raw(tx * 8 + 4, ty * 8 + 3, 0, -1, 7, 20);
             } else if (b == BUILDING_NONE && home_scent >= 32 && live.npc_wood[id] >= 3 &&
                        (live.terrain[cell] == TERRAIN_FERTILE || live.tribe_counts[BUILDING_FARM][tribe] * 3 < live.tribe_pop[tribe]) &&
@@ -3553,6 +3556,32 @@ static unsigned total_ships_alive(void) {
 }
 
 static void update_engineering_v7(uint32_t tick, int cam_x, int cam_y, unsigned *out_cart_cnt) {
+    // V14: Direct Royal Castle capital upgrade once tribe matures (pop >= 11, stone >= 16 or wood >= 4)
+    if ((tick % 20u) == 2u) {
+        for (int t = 1; t <= MAX_TRIBES; t++) {
+            if (!live.tribe_active[t]) continue;
+            if (live.tribe_counts[BUILDING_CASTLE][t] > 0) continue;
+            if (live.tribe_pop[t] < 11) continue;
+            if (g_tribe_stone[t] < 16 && live.tribe_wood_stock[t] < 4) continue;
+            int cx = live.tribe_cap_x[t], cy = live.tribe_cap_y[t];
+            if (cx < 3 || cx >= GRID_W - 3 || cy < 3 || cy >= GRID_H - 3) continue;
+            int ci = cy * GRID_W + cx;
+            if (live.terrain[ci] < 2u) continue;
+            if (live.building[ci] == BUILDING_CASTLE) continue;
+            if (live.resource[ci] == RESOURCE_WORLD_TREE) continue;
+            live.building[ci] = BUILDING_CASTLE;
+            live.owner[ci] = (uint8_t)t;
+            live.territory[ci] = (uint8_t)t;
+            live.building_hp[ci] = 255;
+            live.strength[ci] = 255;
+            clear_trees_around(cx, cy, 3);
+            dig_castle_moat_c(cx, cy, (unsigned)t);
+            spawn_event_bubble(BUB_SCHISM, (uint8_t)t, cx * 8 + 4, cy * 8 - 8);
+            spawn_particle_raw(cx * 8 + 4, cy * 8 - 2, 0, -1, 12, 22);
+            break;
+        }
+    }
+
     // 0. V12 Strict Fortress Moat Guard: mark ALL moat tiles around castles & purge rogue bridges
     if ((tick % 20u) == 4u) {
         unsigned moat_b = 0, castles = 0;
@@ -3662,7 +3691,7 @@ static void update_engineering_v7(uint32_t tick, int cam_x, int cam_y, unsigned 
                             live.owner[ci] = (uint8_t)t;
                             g_tribe_stone[t] -= 12;
                             g_shipyard_count++;
-                            clear_trees_around(x, y, 1);
+                            clear_trees_around(x, y, 2);
                             spawn_event_bubble(BUB_DOCK, (uint8_t)t, x * 8 + 4, y * 8);
                             if (live.tribe_boats[t] < 3 && total_ships_alive() < 15u) {
                                 for (int bid = 0; bid < MAX_BOATS; bid++) {
@@ -3964,7 +3993,18 @@ static void update_v9_ai_and_bubbles(uint32_t tick, int cam_x, int cam_y, unsign
                     }
                 }
             }
-            /* V13 Livelier Resource-driven Border Conflict (2-tile neighborhood, low-pop protected > 4) */
+            /* V14 Border Patrols & Resource-driven Skirmishes (low-pop protected > 4) */
+            if (tr >= 1u && tr <= MAX_TRIBES && live.tribe_pop[tr] > 4 && (id & 7) == 0 && live.npc_hunger[id] < 130) {
+                int rival = (tr % 5) + 1;
+                if (rival != tr && live.tribe_active[rival] && live.tribe_pop[rival] > 4) {
+                    int mx = (live.tribe_cap_x[tr] + live.tribe_cap_x[rival]) >> 1;
+                    int my = (live.tribe_cap_y[tr] + live.tribe_cap_y[rival]) >> 1;
+                    int dx = mx - tx, dy = my - ty;
+                    if (dx != 0) live.npc_vx[id] = (dx > 0) ? 1 : -1;
+                    if (dy != 0) live.npc_vy[id] = (dy > 0) ? 1 : -1;
+                }
+            }
+            /* V14 Conflict check: nearby rival territory OR rival NPC */
             if (tr >= 1u && tr <= MAX_TRIBES && live.tribe_pop[tr] > 4) {
                 uint8_t nt = live.territory[ci];
                 if (nt == 0 || nt == tr) {
@@ -3974,6 +4014,14 @@ static void update_v9_ai_and_bubbles(uint32_t tick, int cam_x, int cam_y, unsign
                         if (wx < 0 || wx >= GRID_W || wy < 0 || wy >= GRID_H) continue;
                         uint8_t cand = live.territory[wy * GRID_W + wx];
                         if (cand >= 1u && cand != tr) { nt = cand; break; }
+                    }
+                }
+                if (nt == 0 || nt == tr) {
+                    int r_cand = (int)((tick + (unsigned)id * 7u) & 63u);
+                    if (r_cand != id && live.npc_alive[r_cand] && live.npc_tribe[r_cand] != tr && live.npc_tribe[r_cand] >= 1u) {
+                        int ddx = live.npc_x[r_cand] - live.npc_x[id];
+                        int ddy = live.npc_y[r_cand] - live.npc_y[id];
+                        if (ddx > -56 && ddx < 56 && ddy > -56 && ddy < 56) nt = live.npc_tribe[r_cand];
                     }
                 }
                 if (nt >= 1u && nt <= MAX_TRIBES && nt != tr && live.tribe_pop[nt] > 4) {
@@ -4100,7 +4148,7 @@ static void update_v9_ai_and_bubbles(uint32_t tick, int cam_x, int cam_y, unsign
 
 int main(void) {
     board_init(); setvbuf(stdout, NULL, _IONBF, 0);
-    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M3_PLY2D_V13\r\n");
+    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M3_PLY2D_V14\r\n");
     JSRuntime *runtime = JS_NewRuntime();
     if (!runtime) { printf("FAULT runtime allocation\r\n"); return 1; }
     JS_SetMemoryLimit(runtime, 96 * 1024 * 1024); JS_SetMaxStackSize(runtime, 512 * 1024);
@@ -4248,10 +4296,15 @@ int main(void) {
                     printf("V10 STATS T=%lu BRG=%u MOAT_B=%u CAST=%u TERR=%u SKI=%u KITE=%u ASTRO=%u\r\n",
                         (unsigned long)tick, g_bridge_count, g_moat_bridges, g_castles_seen,
                         g_terrace_count, g_ski_count, g_kite_count, g_astro_count);
-                    printf("V11 STATS T=%lu MASS_INIT=%lu DUG=%lu RECL=%lu POOL=%lu TOTAL=%lu FELL=%u PRED=%u MEAT=%u WAR=%u\r\n",
+                    unsigned total_trees = 0, total_houses = 0;
+                    for (int gi = 0; gi < GRID_W * GRID_H; gi++) {
+                        if (live.resource[gi] == RESOURCE_TREE && live.amount[gi] > 0) total_trees++;
+                        if (live.building[gi] == BUILDING_HOUSE) total_houses++;
+                    }
+                    printf("V11 STATS T=%lu MASS_INIT=%lu DUG=%lu RECL=%lu POOL=%lu TOTAL=%lu FELL=%u PRED=%u MEAT=%u WAR=%u TREES=%u HOUSES=%u\r\n",
                         (unsigned long)tick, (unsigned long)g_mass_init, (unsigned long)g_mass_dug,
                         (unsigned long)g_mass_recl, (unsigned long)g_mass_pool, (unsigned long)(compute_world_mass() + g_mass_pool),
-                        g_trees_felled, g_pred_count, g_meat_count, g_war_count);
+                        g_trees_felled, g_pred_count, g_meat_count, g_war_count, total_trees, total_houses);
                 }
             }
             if (is_paused) pause_dirty = 0;

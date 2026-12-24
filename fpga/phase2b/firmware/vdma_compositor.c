@@ -1623,7 +1623,13 @@ void vdma_render_world(
                     uint16_t sig = cell_sig(tv, res[ci], amt[ci], bv, owner[ci], farm_growth[ci]);
                     int sig_changed = (sig != g_tile_sig[ti]);
                     int is_water = (tv <= 1u || bv == 8u || bv == 11u);
-                    if (sig_changed || (do_wave_gen && is_water)) {
+                    int rv = res[ci], is_windy_tree = 0;
+                    uint8_t lw_tile = 0;
+                    if (do_wave_gen && rv == 1 && bv == 0 && amt[ci] > 0) {
+                        lw_tile = zone_weather_at(weather, wx, wy);
+                        if (lw_tile >= 1u && lw_tile <= 3u) is_windy_tree = 1;
+                    }
+                    if (sig_changed || (do_wave_gen && (is_water || is_windy_tree))) {
                         g_tile_sig[ti] = sig;
                         draw_terrain_cell_to_base((uint16_t *)BASE_FB, (uint32_t *)BASE_FB, pal,
                                                   terrain, weather, quarry, tv, bv, farm_growth[ci],
@@ -1631,7 +1637,7 @@ void vdma_render_world(
                         if (show_terr) {
                             apply_territory_overlay_tile((uint16_t *)BASE_FB, territory, tx, ty, wx, wy);
                         }
-                        int rv = res[ci], sid = -1, flip = 0, jx = 0, jy = 0;
+                        int sid = -1, flip = 0, jx = 0, jy = 0;
                         unsigned tr = owner[ci];
                         if (bv != 0u) sid = building_sprite_id(bv, frame);
                         else if (rv == 1 && amt[ci] > 0) {
@@ -1649,7 +1655,11 @@ void vdma_render_world(
                                 int sw = (sid == 33) ? 14 : ((rv == 5) ? 12 : ((bv != 0u) ? 7 : ((rv == 1 && amt[ci] >= 10u) ? 7 : 5)));
                                 draw_contact_shadow((uint16_t *)BASE_FB, tx * 8 + 4 + jx, ty * 8 + 7 + jy, sw, HUD_Y, 0);
                             }
-                            blit_sprite_clip((uint16_t *)BASE_FB, (unsigned)sid, tx * 8 + 4 + jx, ty * 8 + 7 + jy, tr, flip, 0, eclipse, HUD_Y, 0);
+                            int sway_px = (is_windy_tree) ? (
+                                (lw_tile == 3u) ? (((wphase + (unsigned)wx) & 2u) ? 2 : -2) :
+                                (((wphase + (unsigned)wx) & 2u) ? 1 : -1)
+                            ) : 0;
+                            blit_sprite_clip_sway((uint16_t *)BASE_FB, (unsigned)sid, tx * 8 + 4 + jx, ty * 8 + 7 + jy, tr, flip, eclipse, HUD_Y, sway_px);
                         }
                         if (sig_changed) {
                             if (sid == 33 || (bv != 0u && bv != 1u && bv != 4u && bv != 8u && bv != 11u) || rv == 5) {
@@ -1660,6 +1670,8 @@ void vdma_render_world(
                                 tile_dirty_set(active_bank, ti);
                             }
                             g_prof_tile_upd++;
+                        } else if (is_windy_tree) {
+                            tile_dirty_set(active_bank, ti);
                         }
                     }
                     int sync_dirty = tile_dirty_take(back_bank, ti);
