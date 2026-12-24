@@ -2202,9 +2202,9 @@ static JSValue update_npcs_c(JSContext *ctx, JSValueConst world, int argc, JSVal
                 live.building[cell] = BUILDING_HALL; live.building_hp[cell] = 250;
                 spawn_particle_raw(tx * 8 + 4, ty * 8 + 2, 0, -1, 9, 31);
             } else if (b == BUILDING_NONE && home_scent >= 36 && live.npc_wood[id] >= house_c &&
-                       live.tribe_counts[BUILDING_HOUSE][tribe] < (live.tribe_pop[tribe] >> 2) + 2 &&
+                       live.tribe_counts[BUILDING_HOUSE][tribe] < (live.tribe_pop[tribe] / 3) + 2 &&
                        live.tribe_pop[tribe] + 3 >= live.tribe_housing_cap[tribe] && has_clear_spacing_c(tx, ty) &&
-                       !has_nearby_building_c(tx, ty, BUILDING_HOUSE, 2)) {
+                       !has_nearby_building_c(tx, ty, BUILDING_HOUSE, 1)) {
                 live.npc_wood[id] -= (uint8_t)house_c;
                 live.resource[cell] = 0; live.building[cell] = BUILDING_HOUSE; live.owner[cell] = (uint8_t)tribe;
                 live.territory[cell] = (uint8_t)tribe; live.strength[cell] = 210; live.building_hp[cell] = 200;
@@ -4148,7 +4148,7 @@ static void update_v9_ai_and_bubbles(uint32_t tick, int cam_x, int cam_y, unsign
 
 int main(void) {
     board_init(); setvbuf(stdout, NULL, _IONBF, 0);
-    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M3_PLY2D_V14\r\n");
+    printf("SILICONARIUM FPGA CPU BOOT FW=P2B_M3_PLY2D_V15\r\n");
     JSRuntime *runtime = JS_NewRuntime();
     if (!runtime) { printf("FAULT runtime allocation\r\n"); return 1; }
     JS_SetMemoryLimit(runtime, 96 * 1024 * 1024); JS_SetMaxStackSize(runtime, 512 * 1024);

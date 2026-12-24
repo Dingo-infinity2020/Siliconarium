@@ -519,30 +519,32 @@ const SHADED_SPRITE_IDS = new Set([
  * torch-lit arched gate & waving tribe dye banners). */
 const CASTLE_LEGEND = {
   '.': 0xff, // transparent
-  'k': 0,    // dark ink outline
-  'W': 32 + 17, // sunlit limestone
-  'S': 17,      // mid stone wall
-  'D': 64 + 17, // shadowed stone wall
+  'k': 0,    // crisp 1px dark ink outline (ply2d charcoal)
+  'W': 32 + 17, // sunlit limestone (NW/top plane)
+  'S': 17,      // mid stone wall (front plane)
+  'D': 64 + 17, // cool shadowed stone (E/right plane)
+  'A': 16,      // base ambient occlusion stone
   'G': 18,      // dark stone trim / gate arch
   'g': 19,      // deep gate interior
-  'R': 149,     // warm torch / window glow
+  'R': 149,     // warm amber window / torch glow
   'r': 23,      // ember flame tip
   'F': 0xf2,    // tribe dye primary banner
   'f': 0xf1,    // tribe dye shaded banner
   'B': 0xf3,    // tribe dye highlight
   'P': 15,      // timber pole / roof beam
+  'T': 14,      // warm terracotta accent cap
 };
 const CASTLE_ART_33 = [
   "..............PkBFFF............",
   "..............PkBFF.............",
   "..............PkBf..............",
   "..............Pkk...............",
+  "...........kTTTTTTTDk...........",
   "...........kWWSWWDWDk...........",
-  "...........k.k.k.k.k.k..........",
-  ".PkBFF.....kWSSWSSWSDk.....PkBFF",
-  ".PkBf......kWSSWRWSSDk.....PkBf.",
-  ".Pkk.......kWSSSSSSSDk......Pkk.",
-  "kWWSWDk....kWSSWSSWSDk...kWWSWDk",
+  ".PkBFF.....k.k.k.k.k.k.....PkBFF",
+  ".PkBf......kWSSWSSWSDk.....PkBf.",
+  ".Pkk.......kWSSWRWSSDk......Pkk.",
+  "kWWSWDk....kWSSSSSSSDk...kWWSWDk",
   "k.k.k.k..kWWSWSSWSSWDWDk.k.k.k.k",
   "kWSSSDk..k.k.k.k.k.k.k.k.kWSSSDk",
   "kWSRSDkkkkWSSSWSSWSSWSSkkkWSRSDk",
@@ -557,10 +559,10 @@ const CASTLE_ART_33 = [
   "kWSSSDkWSSkGgggggggGkSSSDkWSSSDk",
   "kWSSSDkWSSkGgggggggGkSSSDkWSSSDk",
   "kWSSSDkWSSkGgggggggGkSSSDkWSSSDk",
-  "kWSSSDkDSSkGgggggggGkSSDDkWSSSDk",
+  "kDSSDDkDSSkGgggggggGkSSDDkDSSDDk",
   "kDSSDDkDDDkGgggggggGkDDDDkDSSDDk",
-  "kDDDDDkDDDkGGGGGGGGDkDDDDkDDDDDk",
-  "kDDDDDkDDDkDDDDDDDDDkDDDDkDDDDDk",
+  "kAAAAAkAAAkGGGGGGGGDkAAAAkAAAAAk",
+  "kAAAAAkAAAkAAAAAAAAAkAAAAkAAAAAk",
   ".kkkkkkkkkkkkkkkkkkkkkkkkkkkkkk.",
   "................................",
 ];
